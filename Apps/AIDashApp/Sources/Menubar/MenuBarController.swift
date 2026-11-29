@@ -5,6 +5,7 @@ import SwiftUI
 
 @MainActor
 public final class MenuBarController: NSObject, NSMenuDelegate {
+    public static weak var shared: MenuBarController?
     public static let computerRefreshInterval: TimeInterval = 5
     public static let tokenRefreshInterval: TimeInterval = 60
     private var statusItem: NSStatusItem?
@@ -28,6 +29,12 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     internal var popoverPanelForTesting: NSPanel? { popoverPanel }
     internal var isPanelOpenForTesting: Bool { isMenuOpen }
 
+    public var currentStatusBarTitle: String { statusItem?.button?.title ?? "" }
+    public var currentStatusBarToolTip: String { statusItem?.button?.toolTip ?? "" }
+    public var currentSummaryTitles: [String] { summaryTitles }
+    public var currentStatusState: MenuBarStatusViewState { statusState }
+    public var isPanelOpen: Bool { isMenuOpen || popoverPanel?.isVisible == true }
+
     public convenience override init() {
         self.init(statusProvider: LiveMenuBarSystemStatusProvider())
     }
@@ -35,6 +42,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     public init(statusProvider: any MenuBarSystemStatusProviding) {
         self.statusProvider = statusProvider
         super.init()
+        Self.shared = self
         installStatusItem()
     }
 
@@ -154,7 +162,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    internal func showStatusItemPanel() {
+    public func showStatusItemPanel() {
         isMenuOpen = true
         refreshStatus()
         guard let button = statusItem?.button else { return }
@@ -187,7 +195,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         installClickOutsideMonitors()
     }
 
-    internal func closeStatusItemPanel() {
+    public func closeStatusItemPanel() {
         guard isMenuOpen || popoverPanel?.isVisible == true else { return }
         isMenuOpen = false
         statusItem?.button?.highlight(false)
@@ -359,9 +367,21 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func refreshStatus() {
+    public func refreshStatus() {
         statusState = statusProvider.captureStatusState()
         updateMenuPresentation()
+    }
+
+    public func openPanelForInspection() {
+        showStatusItemPanel()
+    }
+
+    public func closePanelForInspection() {
+        closeStatusItemPanel()
+    }
+
+    public func refreshStatusForInspection() {
+        refreshStatus()
     }
 
     private func updateMenuPresentation() {

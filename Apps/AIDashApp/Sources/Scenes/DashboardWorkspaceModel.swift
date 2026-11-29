@@ -309,6 +309,9 @@ public final class DashboardWorkspaceStore {
         if case let .populated(snapshot) = state {
             applySnapshot(snapshot)
         }
+        if LiveDashboardTelemetryReader.isLiveEnvironment {
+            AIDashQAIntrospectionService.shared.notifyWorkspaceUpdated()
+        }
     }
 
     public func updateScheduledPulseSnapshot(_ snapshot: ScheduledPulseSnapshot) {
@@ -840,6 +843,9 @@ public final class DashboardWorkspaceStore {
         if selectedRankingRowID == nil {
             selectedRankingRowID = rankingRows.first?.id
         }
+        if LiveDashboardTelemetryReader.isLiveEnvironment {
+            AIDashQAIntrospectionService.shared.notifyWorkspaceUpdated()
+        }
     }
 
     // MARK: - IP-001 Chart Cross-Filtering
@@ -944,6 +950,22 @@ public final class DashboardWorkspaceStore {
     public var todayGrandTotalTokens: UInt64 { filteredCLIEntries.reduce(0) { $0 + $1.totalTokens } }
     public var periodGrandTotalTokens: UInt64 { filteredCLIEntries.reduce(0) { $0 + $1.periodTotalTokens } }
     public var highestQuotaWarningCount: Int { filteredCLIEntries.filter { $0.health == .warning || $0.health == .critical }.count }
+
+    public func sidebarBadgeCount(for section: DashboardWorkspaceSection) -> Int {
+        switch section {
+        case .overview, .actionItems:
+            return pendingActionCount
+        case .goalWorkStream:
+            guard let goals = liveEfficiencySummary?.workStatus?.goals else { return 0 }
+            return goals.filter { !$0.isUnassignedBucket && GoalWorkStreamFilter.activeAndBlocked.matches($0) }.count
+        case .scheduledPulse:
+            return scheduledJobFrameworkSnapshot.entries.filter(\.isProblem).count
+        case .systemAndCosts:
+            return highestQuotaWarningCount
+        case .agentEfficiency, .settings:
+            return 0
+        }
+    }
 
     // MARK: - Derived Filtered & Sorted Collections (IP-001, IP-002, IP-003)
 

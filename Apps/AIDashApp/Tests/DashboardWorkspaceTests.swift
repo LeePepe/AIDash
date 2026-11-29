@@ -111,6 +111,33 @@ struct DashboardWorkspaceTests {
         )
     }
 
+    @Test("QA runtime state keeps workspace, goal, and status bar contracts")
+    func qaRuntimeStateContract() throws {
+        let store = DashboardWorkspaceStore(snapshot: sampleSnapshot())
+        let service = AIDashQAIntrospectionService(
+            outputDirectoryURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("aidash-qa-\(UUID().uuidString)", isDirectory: true),
+            store: store
+        )
+        service.updateGoalWorkbenchState(
+            selectedFilter: .needsOptimization,
+            selectedCohortID: "cohort-1",
+            expandedGoalIDs: ["goal-2"],
+            expandedRepos: ["LeePepe/AIDash"],
+            isUnassignedExpanded: true
+        )
+        let state = service.makeRuntimeState()
+        let data = try JSONEncoder().encode(state)
+        let decoded = try JSONDecoder().decode(AIDashQARuntimeState.self, from: data)
+        #expect(decoded.overall.selectedSection == "overview")
+        #expect(decoded.overall.cliEntries.count == store.cliEntries.count)
+        #expect(decoded.goalWorkbench.selectedFilter == "needsOptimization")
+        #expect(decoded.goalWorkbench.selectedCohortID == "cohort-1")
+        #expect(decoded.goalWorkbench.expandedGoalIDs == ["goal-2"])
+        #expect(decoded.goalWorkbench.isUnassignedExpanded)
+        #expect(decoded.statusBar.cliEntriesCount == decoded.statusBar.cliEntries.count)
+    }
+
     private func toolbarSnapshot(
         cpuUsage: Double,
         memoryUsedBytes: UInt64,
