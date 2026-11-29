@@ -1443,6 +1443,38 @@ public enum WorkStatusDerivationHelper {
     private static let roleOrder = ["m3", "m2", "m1", "explorer", "designer", "writer", "reviewer", "pr_monitor"]
     private static let activeStatuses: Set<String> = ["active", "in_progress", "in_review", "blocked", "planning", "accepting", "ready"]
     private static let doneStatuses: Set<String> = ["done", "merged", "completed"]
+    private static let activeStaleWindowSec: TimeInterval = 48.0 * 3600.0
+    private static let severeSpinMinCalls: Int = 3
+    private static let severeSpinMinPct: Double = 15.0
+
+    public static func parseActivityTimestamp(_ raw: String?, endOfDayCST: Bool = false) -> Date? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var normalized = trimmed
+        if trimmed.count == 10, trimmed.split(separator: "-").count == 3 {
+            normalized = endOfDayCST ? "\(trimmed)T23:59:59+08:00" : "\(trimmed)T00:00:00+08:00"
+        }
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = frac.date(from: normalized) {
+            return parsed
+        }
+        let std = ISO8601DateFormatter()
+        std.formatOptions = [.withInternetDateTime]
+        return std.date(from: normalized)
+    }
+
+    public static func isWithinActiveHorizon(
+        latestActivityAt: String?,
+        referenceDate: Date?
+    ) -> Bool {
+        guard let referenceDate,
+              let activityDate = parseActivityTimestamp(latestActivityAt, endOfDayCST: false) else {
+            return true
+        }
+        return referenceDate.timeIntervalSince(activityDate) <= activeStaleWindowSec
+    }
 
     public static func deriveRoleRelay(from sessions: [WorkStatusSessionReceipt]) -> [WorkStatusRoleRelayItem] {
         guard !sessions.isEmpty else { return [] }
@@ -1500,20 +1532,29 @@ public enum WorkStatusDerivationHelper {
     public static func deriveFocusBucket(
         isUnassigned: Bool,
         status: String,
+        latestActivityAt: String? = nil,
+        referenceDate: Date? = nil,
         reviewRoundBadge: String?,
         actionSplit: WorkStatusActionSplit,
         aiSignals: [WorkStatusAISignal],
         skillWatermarks: [WorkStatusGoalSkillWatermark]
     ) -> (bucket: String, isAnomaly: Bool) {
+        _ = aiSignals
         if isUnassigned { return ("unassigned_daily", false) }
         let norm = status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if activeStatuses.contains(norm) || (!doneStatuses.contains(norm) && !["cancelled", "canceled", "daily"].contains(norm)) {
+        if norm == "blocked" {
+            return ("active_or_blocked", true)
+        }
+        let isActiveLike = activeStatuses.contains(norm)
+            || (!doneStatuses.contains(norm) && !["cancelled", "canceled", "daily"].contains(norm))
+        if isActiveLike && isWithinActiveHorizon(latestActivityAt: latestActivityAt, referenceDate: referenceDate) {
             return ("active_or_blocked", true)
         }
         let hasPostRecurring = skillWatermarks.contains { $0.watermarkState == "post_fix_recurring" }
-        let hasWarning = aiSignals.contains { $0.severity == "warning" }
         let badge = reviewRoundBadge?.uppercased()
-        if hasPostRecurring || badge == "R2" || badge == "R3+" || actionSplit.spinReworkCalls > 0 || hasWarning {
+        let isSevereRework = badge == "R3+"
+            || (actionSplit.spinReworkCalls >= severeSpinMinCalls && actionSplit.spinReworkPct >= severeSpinMinPct)
+        if hasPostRecurring || isSevereRework {
             return ("post_fix_collision", true)
         }
         return ("steady_delivered", false)
@@ -1777,6 +1818,7 @@ public struct WorkStatusGoalRow: Codable, Sendable, Equatable, Identifiable {
         let derivedFocus = WorkStatusDerivationHelper.deriveFocusBucket(
             isUnassigned: isUnassignedBucket,
             status: status,
+            latestActivityAt: latestActivityAt,
             reviewRoundBadge: reviewRoundBadge,
             actionSplit: actionSplit,
             aiSignals: aiSignals,
@@ -4702,6 +4744,24 @@ extension LiveDashboardTelemetryReader {
         return assembleFallbackWorkStatus(rows: rows)
     }
 
+    private static func resolveFallbackReferenceDate(
+        asOfMax: String?,
+        windowEnd: String?,
+        latestTimestamps: [String]
+    ) -> Date? {
+        let maxGoalDate = latestTimestamps
+            .compactMap { WorkStatusDerivationHelper.parseActivityTimestamp($0, endOfDayCST: false) }
+            .max()
+        let anchorDate = WorkStatusDerivationHelper.parseActivityTimestamp(
+            asOfMax ?? windowEnd,
+            endOfDayCST: true
+        )
+        if let anchorDate, let maxGoalDate {
+            return max(anchorDate, maxGoalDate)
+        }
+        return anchorDate ?? maxGoalDate
+    }
+
     // swiftlint:disable:next function_body_length
     private static func assembleFallbackWorkStatus(rows: [FallbackWorkStreamRow]) -> WorkStatusWorkbenchSnapshot {
         guard !rows.isEmpty else {
@@ -4779,6 +4839,11 @@ extension LiveDashboardTelemetryReader {
             if $0.latestTS != $1.latestTS { return $0.latestTS > $1.latestTS }
             return (!$0.isUnassigned ? 1 : 0) > (!$1.isUnassigned ? 1 : 0)
         }
+        let referenceDate = resolveFallbackReferenceDate(
+            asOfMax: asOfMax,
+            windowEnd: rows.first?.windowEnd,
+            latestTimestamps: sortedGoals.filter { !$0.isUnassigned }.map(\.latestTS)
+        )
         var goalsOut: [WorkStatusGoalRow] = []
         var grandDur = 0.0, grandTok: UInt64 = 0, grandFiles = 0, grandCommits = 0
         var grandSR = 0, grandCE = 0, grandVS = 0, grandSW = 0, activeGoals = 0
@@ -4794,6 +4859,17 @@ extension LiveDashboardTelemetryReader {
                 isUnassigned: g.isUnassigned, reviewBadge: g.reviewBadge, split: split,
                 skills: skillsOut, filesChanged: g.files, prNumber: g.prNumber
             )
+            let latestActivity = g.latestTS.isEmpty ? nil : g.latestTS
+            let derivedFocus = WorkStatusDerivationHelper.deriveFocusBucket(
+                isUnassigned: g.isUnassigned,
+                status: g.status,
+                latestActivityAt: latestActivity,
+                referenceDate: referenceDate,
+                reviewRoundBadge: g.reviewBadge,
+                actionSplit: split,
+                aiSignals: sigs,
+                skillWatermarks: []
+            )
             if !g.isUnassigned { activeGoals += 1 }
             grandDur += g.durationSec
             grandTok = saturatingAddUInt64(grandTok, g.totalTokens)
@@ -4806,9 +4882,10 @@ extension LiveDashboardTelemetryReader {
             grandSW = saturatingAddInt(grandSW, g.sw)
             goalsOut.append(WorkStatusGoalRow(
                 goalID: g.goalID, title: g.title, isUnassignedBucket: g.isUnassigned, repo: g.repo,
-                status: g.status, reviewRoundBadge: g.reviewBadge, latestActivityAt: g.latestTS.isEmpty ? nil : g.latestTS,
+                status: g.status, reviewRoundBadge: g.reviewBadge, latestActivityAt: latestActivity,
                 durationSec: (g.durationSec * 10).rounded() / 10, turnCount: g.turnCount, totalTokens: g.totalTokens,
-                skillsUsed: skillsOut, actionSplit: split,
+                skillsUsed: skillsOut, focusBucket: derivedFocus.bucket, isFocusAnomaly: derivedFocus.isAnomaly,
+                actionSplit: split,
                 outputs: WorkStatusGoalOutputs(filesChangedCount: g.files, commitsCount: g.commits, prNumber: g.prNumber, sessionCount: sessSorted.count),
                 aiSignals: sigs, sessions: sessSorted
             ))

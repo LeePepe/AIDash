@@ -3468,5 +3468,112 @@ struct DashboardWorkspaceTests {
         #expect(DashboardSemanticColorPalette.color(for: .warning) == Theme.system.warning)
         #expect(DashboardSemanticColorPalette.color(for: .critical) == Theme.system.danger)
     }
+
+    @Test("GoalWorkStream scroll smoothness contract: zero GeometryReader in convergence/hero headers, memoized partition, and 48h stale focus folding")
+    func goalWorkStreamScrollSmoothnessContract() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        for relPath in [
+            "Apps/AIDashApp/Sources/Scenes/GoalWorkStreamWorkbenchView.swift",
+            "Apps/AIDashApp/Sources/Scenes/PreviewHost/Tab1QuotasAndAgentEfficiencySections.swift",
+            "Apps/AIDashApp/Sources/Scenes/PreviewHost/Tab2SkillsArsenalInspectorSections.swift",
+        ] {
+            let source = try String(contentsOf: repoRoot.appendingPathComponent(relPath), encoding: .utf8)
+            #expect(!source.contains("GeometryReader"), "\(relPath) must mount zero GeometryReader inside scrollable workbenches")
+        }
+
+        let referenceDate = try #require(WorkStatusDerivationHelper.parseActivityTimestamp("2026-11-29", endOfDayCST: true))
+        let staleActive = WorkStatusDerivationHelper.deriveFocusBucket(
+            isUnassigned: false,
+            status: "active",
+            latestActivityAt: "2026-11-20T04:00:00Z",
+            referenceDate: referenceDate,
+            reviewRoundBadge: "R1",
+            actionSplit: WorkStatusActionSplit(searchReadCalls: 6, codeEditCalls: 4, verifyScriptCalls: 2, spinReworkCalls: 0),
+            aiSignals: [],
+            skillWatermarks: []
+        )
+        #expect(staleActive.bucket == "steady_delivered")
+        #expect(staleActive.isAnomaly == false)
+
+        let minorSpin = WorkStatusDerivationHelper.deriveFocusBucket(
+            isUnassigned: false,
+            status: "done",
+            latestActivityAt: "2026-11-28T10:00:00Z",
+            referenceDate: referenceDate,
+            reviewRoundBadge: "R2",
+            actionSplit: WorkStatusActionSplit(searchReadCalls: 8, codeEditCalls: 6, verifyScriptCalls: 5, spinReworkCalls: 1),
+            aiSignals: [],
+            skillWatermarks: []
+        )
+        #expect(minorSpin.bucket == "steady_delivered")
+        #expect(minorSpin.isAnomaly == false)
+
+        let recentActive = WorkStatusDerivationHelper.deriveFocusBucket(
+            isUnassigned: false,
+            status: "active",
+            latestActivityAt: "2026-11-29T06:00:00Z",
+            referenceDate: referenceDate,
+            reviewRoundBadge: nil,
+            actionSplit: WorkStatusActionSplit(),
+            aiSignals: [],
+            skillWatermarks: []
+        )
+        #expect(recentActive.bucket == "active_or_blocked")
+        #expect(recentActive.isAnomaly == true)
+
+        let severeSpin = WorkStatusDerivationHelper.deriveFocusBucket(
+            isUnassigned: false,
+            status: "done",
+            latestActivityAt: "2026-11-28T10:00:00Z",
+            referenceDate: referenceDate,
+            reviewRoundBadge: "R1",
+            actionSplit: WorkStatusActionSplit(searchReadCalls: 6, codeEditCalls: 4, verifyScriptCalls: 2, spinReworkCalls: 4),
+            aiSignals: [],
+            skillWatermarks: []
+        )
+        #expect(severeSpin.bucket == "post_fix_collision")
+        #expect(severeSpin.isAnomaly == true)
+
+        // Verify WorkStreamPartitionMemoBox computes once per (snapshot, filter, selectedCohortID)
+        let memo = WorkStreamPartitionMemoBox()
+        let goalFocus = WorkStatusGoalRow(
+            goalID: "g-focus",
+            title: "Active Goal",
+            repo: "Owner/RepoA",
+            status: "active",
+            focusBucket: "active_or_blocked",
+            isFocusAnomaly: true
+        )
+        let goalSteady = WorkStatusGoalRow(
+            goalID: "g-steady",
+            title: "Steady Goal",
+            repo: "Owner/RepoA",
+            status: "done",
+            reviewRoundBadge: "R1",
+            focusBucket: "steady_delivered",
+            isFocusAnomaly: false
+        )
+        let snap = WorkStatusWorkbenchSnapshot(
+            windowCST: "14d",
+            sourceAsOf: "2026-11-29",
+            sampleSize: 2,
+            coverageStatus: "healthy",
+            goals: [goalFocus, goalSteady]
+        )
+        let first = memo.resolve(snapshot: snap, filter: .all, selectedCohortID: nil, hierarchyVariant: .focusTopWithRepoAccordion)
+        let second = memo.resolve(snapshot: snap, filter: .all, selectedCohortID: nil, hierarchyVariant: .focusTopWithRepoAccordion)
+        #expect(memo.computeCount == 1)
+        #expect(first == second)
+        #expect(first.focusGoals.map(\.goalID) == ["g-focus"])
+        #expect(first.steadyGoals.map(\.goalID) == ["g-steady"])
+        #expect(first.repoGoalsByRepo["RepoA"]?.map(\.goalID) == ["g-steady"])
+
+        _ = memo.resolve(snapshot: snap, filter: .delivered, selectedCohortID: nil, hierarchyVariant: .focusTopWithRepoAccordion)
+        #expect(memo.computeCount == 2)
+    }
 }
 #endif
