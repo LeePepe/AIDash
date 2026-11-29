@@ -89,6 +89,10 @@ public final class AIDashQAIntrospectionService {
     public static let shared = AIDashQAIntrospectionService()
 
     private let outputDirectoryOverride: URL?
+    private let enableFlagURLOverride: URL?
+    private let tokenFileURLOverride: URL?
+    private let environmentOverride: [String: String]?
+    private let argumentsOverride: [String]?
     private weak var injectedStore: DashboardWorkspaceStore?
     private weak var injectedController: MenuBarController?
     private var observers: [NSObjectProtocol] = []
@@ -102,10 +106,18 @@ public final class AIDashQAIntrospectionService {
 
     public init(
         outputDirectoryURL: URL? = nil,
+        enableFlagURL: URL? = nil,
+        tokenFileURL: URL? = nil,
+        environment: [String: String]? = nil,
+        arguments: [String]? = nil,
         store: DashboardWorkspaceStore? = nil,
         controller: MenuBarController? = nil
     ) {
         self.outputDirectoryOverride = outputDirectoryURL
+        self.enableFlagURLOverride = enableFlagURL
+        self.tokenFileURLOverride = tokenFileURL
+        self.environmentOverride = environment
+        self.argumentsOverride = arguments
         self.injectedStore = store
         self.injectedController = controller
     }
@@ -113,16 +125,42 @@ public final class AIDashQAIntrospectionService {
     public var outputDirectoryURL: URL {
         outputDirectoryOverride
             ?? LiveMenuBarSystemStatusProvider.realUserHomeDirectoryURL()
-                .appendingPathComponent("Library/Application Support/AIDash", isDirectory: true)
+                .appendingPathComponent("Library/Application Support/AIDash/qa", isDirectory: true)
+    }
+
+    public var screenshotsDirectoryURL: URL {
+        outputDirectoryURL.appendingPathComponent("qa-screenshots", isDirectory: true)
+    }
+
+    public var enableFlagURL: URL {
+        enableFlagURLOverride
+            ?? LiveMenuBarSystemStatusProvider.realUserHomeDirectoryURL()
+                .appendingPathComponent(".aidash/qa-introspection-enabled")
+    }
+
+    public var tokenFileURL: URL {
+        tokenFileURLOverride ?? outputDirectoryURL.appendingPathComponent("qa-auth.token")
     }
 
     public var runtimeStateURL: URL {
         outputDirectoryURL.appendingPathComponent("qa-runtime-state.json")
     }
 
+    public var isExplicitlyEnabled: Bool {
+        let env = environmentOverride ?? ProcessInfo.processInfo.environment
+        let args = argumentsOverride ?? CommandLine.arguments
+        if env["AIDASH_ENABLE_QA_INTROSPECTION"] == "1" { return true }
+        if args.contains("--qa-introspection") { return true }
+        return FileManager.default.fileExists(atPath: enableFlagURL.path)
+    }
+
     public func startIfNeeded() {
-        guard !started else { return }
+        guard !started, isExplicitlyEnabled else { return }
         started = true
+        guard ensureAuthorizationToken() != nil else {
+            started = false
+            return
+        }
         let center = DistributedNotificationCenter.default()
         for name in [
             Notification.Name("com.leepepe.AIDash.qa.command"),
@@ -130,14 +168,14 @@ public final class AIDashQAIntrospectionService {
         ] {
             let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 var values: [String: String] = [:]
-                for key in ["cmd", "action", "section", "filter", "goal_id", "output_dir"] {
+                for key in ["cmd", "action", "section", "filter", "goal_id", "subdir", "token"] {
                     if let value = notification.userInfo?[key] as? String {
                         values[key] = value
                     }
                 }
                 let command = values["cmd"] ?? values["action"] ?? (notification.object as? String) ?? "snapshot"
                 MainActor.assumeIsolated {
-                    self?.handle(command: command, userInfo: values)
+                    self?.handleAuthorized(command: command, userInfo: values)
                 }
             }
             observers.append(observer)
@@ -146,8 +184,10 @@ public final class AIDashQAIntrospectionService {
     }
 
     public func notifyWorkspaceUpdated() {
+        guard started else { return }
         Task { @MainActor [weak self] in
-            self?.writeSnapshot()
+            guard let self, self.started else { return }
+            self.writeSnapshot()
         }
     }
 
@@ -283,11 +323,22 @@ public final class AIDashQAIntrospectionService {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(makeRuntimeState()) else { return }
         do {
-            try FileManager.default.createDirectory(at: outputDirectoryURL, withIntermediateDirectories: true)
-            try data.write(to: runtimeStateURL, options: .atomic)
+            try createControlledDirectory(outputDirectoryURL)
+            try writeRestrictedFile(data, to: runtimeStateURL)
         } catch {
             return
         }
+    }
+
+    @discardableResult
+    public func handleAuthorized(command: String, userInfo info: [String: String]) -> Bool {
+        guard let expectedToken = currentAuthorizationToken(),
+              let providedToken = info["token"],
+              Self.constantTimeEquals(providedToken, expectedToken) else {
+            return false
+        }
+        handle(command: command, userInfo: info)
+        return true
     }
 
     private func handle(command: String, userInfo info: [String: String]) {
@@ -318,17 +369,28 @@ public final class AIDashQAIntrospectionService {
                 NotificationCenter.default.post(name: .aidashQAExpandGoal, object: nil, userInfo: ["goal_id": goalID])
             }
         case "render_live_surfaces", "export_screenshots":
-            let output = info["output_dir"].map { URL(fileURLWithPath: $0) }
-            renderedScreenshots = renderLiveSurfaces(outputDirectoryURL: output)
+            let directory = resolveControlledScreenshotDirectory(subdir: info["subdir"])
+            renderedScreenshots = renderLiveSurfaces(directory: directory)
         default:
             break
         }
         writeSnapshot()
     }
 
-    private func renderLiveSurfaces(outputDirectoryURL: URL?) -> [String] {
-        let directory = outputDirectoryURL ?? self.outputDirectoryURL.appendingPathComponent("qa-screenshots", isDirectory: true)
-        guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else { return [] }
+    internal func resolveControlledScreenshotDirectory(subdir: String?) -> URL {
+        let base = screenshotsDirectoryURL.standardizedFileURL
+        guard let subdir,
+              !subdir.isEmpty,
+              subdir.range(of: #"^[A-Za-z0-9_-]{1,48}$"#, options: .regularExpression) != nil else {
+            return base
+        }
+        let candidate = base.appendingPathComponent(subdir, isDirectory: true).standardizedFileURL
+        guard candidate.path.hasPrefix(base.path + "/") else { return base }
+        return candidate
+    }
+
+    private func renderLiveSurfaces(directory: URL) -> [String] {
+        guard (try? createControlledDirectory(directory)) != nil else { return [] }
         let store = injectedStore ?? DashboardWorkspaceStore.shared
         let controller = injectedController ?? MenuBarController.shared
         var paths: [String] = []
@@ -363,11 +425,68 @@ public final class AIDashQAIntrospectionService {
               let data = bitmap.representation(using: .png, properties: [:]) else { return false }
         let url = directory.appendingPathComponent("\(name).png")
         do {
-            try data.write(to: url, options: .atomic)
+            try writeRestrictedFile(data, to: url)
             return true
         } catch {
             return false
         }
+    }
+
+    @discardableResult
+    public func ensureAuthorizationToken() -> String? {
+        if let existing = currentAuthorizationToken() { return existing }
+        let token = "\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        guard let data = Data((token + "\n").utf8) as Data? else { return nil }
+        do {
+            try createControlledDirectory(tokenFileURL.deletingLastPathComponent())
+            try writeRestrictedFile(data, to: tokenFileURL)
+            return token
+        } catch {
+            return nil
+        }
+    }
+
+    public func currentAuthorizationToken() -> String? {
+        guard let raw = try? String(contentsOf: tokenFileURL, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count >= 32 ? trimmed : nil
+    }
+
+    private func createControlledDirectory(_ directory: URL) throws {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDir) {
+            let values = try directory.resourceValues(forKeys: [.isSymbolicLinkKey])
+            if values.isSymbolicLink == true || !isDir.boolValue {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            return
+        }
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+    }
+
+    private func writeRestrictedFile(_ data: Data, to destination: URL) throws {
+        if let values = try? destination.resourceValues(forKeys: [.isSymbolicLinkKey]),
+           values.isSymbolicLink == true {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try data.write(to: destination, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+    }
+
+    private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let lhsBytes = Array(lhs.utf8)
+        let rhsBytes = Array(rhs.utf8)
+        guard lhsBytes.count == rhsBytes.count, !lhsBytes.isEmpty else { return false }
+        var diff: UInt8 = 0
+        for (left, right) in zip(lhsBytes, rhsBytes) {
+            diff |= left ^ right
+        }
+        return diff == 0
     }
 
     private static func qaEntry(from entry: CLICostQuotaEntry) -> AIDashQACLIEntry {

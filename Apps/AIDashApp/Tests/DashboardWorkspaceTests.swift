@@ -113,12 +113,40 @@ struct DashboardWorkspaceTests {
 
     @Test("QA runtime state keeps workspace, goal, and status bar contracts")
     func qaRuntimeStateContract() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aidash-qa-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
         let store = DashboardWorkspaceStore(snapshot: sampleSnapshot())
-        let service = AIDashQAIntrospectionService(
-            outputDirectoryURL: FileManager.default.temporaryDirectory
-                .appendingPathComponent("aidash-qa-\(UUID().uuidString)", isDirectory: true),
+        let disabledService = AIDashQAIntrospectionService(
+            outputDirectoryURL: tempRoot,
+            enableFlagURL: tempRoot.appendingPathComponent("missing-flag"),
+            environment: [:],
+            arguments: ["AIDash"],
             store: store
         )
+        disabledService.startIfNeeded()
+        #expect(!disabledService.isExplicitlyEnabled)
+        #expect(!FileManager.default.fileExists(atPath: disabledService.runtimeStateURL.path))
+
+        let service = AIDashQAIntrospectionService(
+            outputDirectoryURL: tempRoot,
+            environment: ["AIDASH_ENABLE_QA_INTROSPECTION": "1"],
+            arguments: ["AIDash"],
+            store: store
+        )
+        #expect(service.isExplicitlyEnabled)
+        let token = try #require(service.ensureAuthorizationToken())
+        #expect(!service.handleAuthorized(command: "select_section:settings", userInfo: [:]))
+        #expect(!service.handleAuthorized(command: "select_section:settings", userInfo: ["token": "wrong"]))
+        #expect(store.selectedSection == .overview)
+        #expect(service.handleAuthorized(command: "select_section:settings", userInfo: ["token": token]))
+        #expect(store.selectedSection == .settings)
+
+        let escaped = service.resolveControlledScreenshotDirectory(subdir: "../../etc")
+        #expect(escaped.standardizedFileURL == service.screenshotsDirectoryURL.standardizedFileURL)
+        let scoped = service.resolveControlledScreenshotDirectory(subdir: "run-01")
+        #expect(scoped.standardizedFileURL == service.screenshotsDirectoryURL.appendingPathComponent("run-01", isDirectory: true).standardizedFileURL)
+
         service.updateGoalWorkbenchState(
             selectedFilter: .needsOptimization,
             selectedCohortID: "cohort-1",
@@ -129,7 +157,7 @@ struct DashboardWorkspaceTests {
         let state = service.makeRuntimeState()
         let data = try JSONEncoder().encode(state)
         let decoded = try JSONDecoder().decode(AIDashQARuntimeState.self, from: data)
-        #expect(decoded.overall.selectedSection == "overview")
+        #expect(decoded.overall.selectedSection == "settings")
         #expect(decoded.overall.cliEntries.count == store.cliEntries.count)
         #expect(decoded.goalWorkbench.selectedFilter == "needsOptimization")
         #expect(decoded.goalWorkbench.selectedCohortID == "cohort-1")
