@@ -59,7 +59,7 @@ struct MenuBarStatusViewTests {
             MenuBarStatusView.AccessibilityIdentifiers.tokenHeader,
             MenuBarStatusView.AccessibilityIdentifiers.granularityPicker,
             MenuBarStatusView.AccessibilityIdentifiers.tokenChart,
-            MenuBarStatusView.AccessibilityIdentifiers.cliTilePrefix + "claude",
+            MenuBarStatusView.AccessibilityIdentifiers.cliTile(.claude),
             MenuBarStatusView.AccessibilityIdentifiers.scheduledJobs,
             MenuBarStatusView.AccessibilityIdentifiers.openBriefing,
             MenuBarStatusView.AccessibilityIdentifiers.settings,
@@ -68,6 +68,8 @@ struct MenuBarStatusViewTests {
         ]
         #expect(ids.count == 13)
         #expect(ids.contains("menubar.cli.tile.claude"))
+        #expect(MenuBarStatusView.AccessibilityIdentifiers.cliTile(.codex) == "menubar.cli.tile.codex")
+        #expect(MenuBarStatusView.AccessibilityIdentifiers.cliTile(.copilot) == "menubar.cli.tile.copilot")
     }
 }
 #endif

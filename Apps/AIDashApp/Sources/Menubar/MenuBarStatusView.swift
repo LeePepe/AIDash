@@ -41,6 +41,19 @@ public struct MenuBarStatusView: View {
         public static let settings = "menubar.footer.settings"
         public static let about = "menubar.footer.about"
         public static let quit = "menubar.footer.quit"
+
+        public static func cliTile(_ filter: DashboardCLIFilter) -> String {
+            let slug: String = switch filter {
+            case .all: "all"
+            case .claude: "claude"
+            case .codex: "codex"
+            case .copilot: "copilot"
+            case .kimi: "kimi"
+            case .grok: "grok"
+            case .deepseek: "deepseek"
+            }
+            return "\(cliTilePrefix)\(slug)"
+        }
     }
 
     public let state: MenuBarStatusViewState
@@ -310,7 +323,7 @@ public struct MenuBarStatusView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("\(AccessibilityIdentifiers.cliTilePrefix)\(entry.cliFilter.rawValue)")
+        .accessibilityIdentifier(AccessibilityIdentifiers.cliTile(entry.cliFilter))
         .help("\(entry.displayName) · \(entry.authState.statusReasonText ?? "Today \(todayCompact)") · 7d \(periodCompact)")
     }
     private func scheduledJobsSection(snapshot: ScheduledJobFrameworkSnapshot) -> some View {

@@ -175,39 +175,12 @@ public final class AIDashQAIntrospectionService {
             if case let .populated(snapshot) = statusState { return snapshot }
             return nil
         }()
-        let statusEntries = statusSnapshot.map {
-            DashboardWorkspaceStore.deriveCLIEntries(from: $0.tokenUsage, forDate: store.selectedDateString)
-                .map(Self.qaEntry(from:))
-        } ?? entries
-        let workStatus = store.liveEfficiencySummary?.workStatus
-        let goals = workStatus?.goals ?? []
-        let filterCounts = Dictionary(uniqueKeysWithValues: GoalWorkStreamFilter.allCases.map { filter in
-            (filter.rawValue, goals.filter(filter.matches).count)
-        })
-        let goalState = AIDashQARuntimeState.GoalWorkbench(
-            coverageStatus: workStatus?.coverageStatus ?? "missing",
-            sampleSize: workStatus?.sampleSize ?? 0,
-            windowCST: workStatus?.windowCST ?? "14d",
-            selectedFilter: selectedFilter.rawValue,
-            selectedCohortID: selectedCohortID,
-            pulseGoalsCount: workStatus?.pulse.goalsCount ?? 0,
-            pulseSessionsCount: workStatus?.pulse.sessionsCount ?? 0,
-            firstPassRatePct: workStatus?.trendSummary.firstPassRatePct,
-            medianGoalDurationSec: workStatus?.trendSummary.medianGoalDurationSec,
-            spinReworkPct: workStatus?.trendSummary.spinReworkPct ?? 0,
-            totalGoalsInArray: goals.count,
-            focusAnomalyCount: goals.filter(\.isFocusAnomaly).count,
-            steadyDeliveredCount: goals.filter {
-                !$0.isUnassignedBucket && !$0.isFocusAnomaly && GoalWorkStreamFilter.delivered.matches($0)
-            }.count,
-            repoGroupsCount: workStatus?.repoDeliveredGroups.count ?? 0,
-            skillCohortsCount: workStatus?.skillVersionCohorts.count ?? 0,
-            unassignedSessionsCount: goals.filter(\.isUnassignedBucket).reduce(0) { $0 + $1.sessions.count },
-            filterCounts: filterCounts,
-            expandedGoalIDs: expandedGoalIDs.sorted(),
-            expandedRepos: expandedRepos.sorted(),
-            isUnassignedExpanded: isUnassignedExpanded
+        let statusEntries = Self.resolveStatusBarCLIEntries(
+            snapshot: statusSnapshot,
+            selectedDate: store.selectedDateString,
+            fallback: entries
         )
+        let goalState = makeGoalWorkbenchState(from: store.liveEfficiencySummary?.workStatus)
         let status = AIDashQARuntimeState.StatusBar(
             buttonTitle: controller?.currentStatusBarTitle ?? "",
             toolTip: controller?.currentStatusBarToolTip ?? "",
@@ -251,6 +224,50 @@ public final class AIDashQAIntrospectionService {
             statusBar: status,
             renderedScreenshots: renderedScreenshots
         )
+    }
+
+    private func makeGoalWorkbenchState(from workStatus: WorkStatusWorkbenchSnapshot?) -> AIDashQARuntimeState.GoalWorkbench {
+        let goals = workStatus?.goals ?? []
+        let filterCounts = Dictionary(uniqueKeysWithValues: GoalWorkStreamFilter.allCases.map { filter in
+            (filter.rawValue, goals.filter(filter.matches).count)
+        })
+        return AIDashQARuntimeState.GoalWorkbench(
+            coverageStatus: workStatus?.coverageStatus ?? "missing",
+            sampleSize: workStatus?.sampleSize ?? 0,
+            windowCST: workStatus?.windowCST ?? "14d",
+            selectedFilter: selectedFilter.rawValue,
+            selectedCohortID: selectedCohortID,
+            pulseGoalsCount: workStatus?.pulse.goalsCount ?? 0,
+            pulseSessionsCount: workStatus?.pulse.sessionsCount ?? 0,
+            firstPassRatePct: workStatus?.trendSummary.firstPassRatePct,
+            medianGoalDurationSec: workStatus?.trendSummary.medianGoalDurationSec,
+            spinReworkPct: workStatus?.trendSummary.spinReworkPct ?? 0,
+            totalGoalsInArray: goals.count,
+            focusAnomalyCount: goals.filter(\.isFocusAnomaly).count,
+            steadyDeliveredCount: goals.filter {
+                !$0.isUnassignedBucket && !$0.isFocusAnomaly && GoalWorkStreamFilter.delivered.matches($0)
+            }.count,
+            repoGroupsCount: workStatus?.repoDeliveredGroups.count ?? 0,
+            skillCohortsCount: workStatus?.skillVersionCohorts.count ?? 0,
+            unassignedSessionsCount: goals.filter(\.isUnassignedBucket).reduce(0) { $0 + $1.sessions.count },
+            filterCounts: filterCounts,
+            expandedGoalIDs: expandedGoalIDs.sorted(),
+            expandedRepos: expandedRepos.sorted(),
+            isUnassignedExpanded: isUnassignedExpanded
+        )
+    }
+
+    private static func resolveStatusBarCLIEntries(
+        snapshot: MenuBarSystemSnapshot?,
+        selectedDate: String,
+        fallback: [AIDashQACLIEntry]
+    ) -> [AIDashQACLIEntry] {
+        guard let snapshot else { return fallback }
+        if LiveDashboardTelemetryReader.isLiveEnvironment,
+           let live = LiveDashboardTelemetryReader.loadLiveDataset(forDate: selectedDate, fallbackUsage: snapshot.tokenUsage) {
+            return live.entries.map(qaEntry(from:))
+        }
+        return DashboardWorkspaceStore.deriveCLIEntries(from: snapshot.tokenUsage, forDate: selectedDate).map(qaEntry(from:))
     }
 
     public func retry() {
