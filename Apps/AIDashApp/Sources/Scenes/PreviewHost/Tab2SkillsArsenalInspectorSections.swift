@@ -160,40 +160,38 @@ private struct PreviewSkillsInventorySection: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
-            GeometryReader { proxy in
-                HStack(alignment: .center, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("一次成功率")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("89.2%")
-                                .font(.system(size: 40, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(theme.neutrals.text1)
-                            Text("▲ +7.4%")
-                                .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(theme.neutrals.text2)
-                        }
-                        PreviewSparkline(values: callSeries, tint: theme.primary.primary, height: 56)
+            HStack(alignment: .center, spacing: 20) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("一次成功率")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("89.2%")
+                            .font(.system(size: 40, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(theme.neutrals.text1)
+                        Text("▲ +7.4%")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(theme.neutrals.text2)
                     }
-                    .frame(width: max(0, proxy.size.width * 0.58 - 10), alignment: .leading)
-
-                    Rectangle()
-                        .fill(theme.neutrals.border.opacity(0.45))
-                        .frame(width: 1)
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        inventoryMetricRow("30 天调用", "2,840", "▲ +31%")
-                        Divider().overlay(theme.neutrals.border.opacity(0.35))
-                        inventoryMetricRow("脚本调用", "5,420", "▲ +45%")
-                        Divider().overlay(theme.neutrals.border.opacity(0.35))
-                        inventoryMetricRow("返工率", "6.8%", "▼ -5.3%")
-                    }
-                    .frame(width: max(0, proxy.size.width * 0.42 - 10), alignment: .leading)
+                    PreviewSparkline(values: callSeries, tint: theme.primary.primary, height: 56)
                 }
+                .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
+
+                Rectangle()
+                    .fill(theme.neutrals.border.opacity(0.45))
+                    .frame(width: 1, height: 96)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    inventoryMetricRow("30 天调用", "2,840", "▲ +31%")
+                    Divider().overlay(theme.neutrals.border.opacity(0.35))
+                    inventoryMetricRow("脚本调用", "5,420", "▲ +45%")
+                    Divider().overlay(theme.neutrals.border.opacity(0.35))
+                    inventoryMetricRow("返工率", "6.8%", "▼ -5.3%")
+                }
+                .frame(minWidth: 180, maxWidth: 280, alignment: .leading)
             }
-            .frame(height: 126)
+            .frame(minHeight: 126)
             Button {
                 withAnimation(speed.spring()) { drawerExpanded.toggle() }
             } label: {

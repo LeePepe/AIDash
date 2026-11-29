@@ -147,40 +147,38 @@ private struct PreviewAgentOverviewSection: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
-            GeometryReader { proxy in
-                HStack(alignment: .center, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("一次成功率")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("88.4%")
-                                .font(.system(size: 40, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(theme.neutrals.text1)
-                            Text("▲ +6.2%")
-                                .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(theme.neutrals.text2)
-                        }
-                        PreviewSparkline(values: successSeries, tint: theme.primary.primary, height: 56)
+            HStack(alignment: .center, spacing: 20) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("一次成功率")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("88.4%")
+                            .font(.system(size: 40, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(theme.neutrals.text1)
+                        Text("▲ +6.2%")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(theme.neutrals.text2)
                     }
-                    .frame(width: max(0, proxy.size.width * 0.58 - 10), alignment: .leading)
-
-                    Rectangle()
-                        .fill(theme.neutrals.border.opacity(0.45))
-                        .frame(width: 1)
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        overviewMetricRow("完成规模", goalText, "▲ +18%")
-                        Divider().overlay(theme.neutrals.border.opacity(0.35))
-                        overviewMetricRow("单任务耗时", "6.4m", "▼ -28%")
-                        Divider().overlay(theme.neutrals.border.opacity(0.35))
-                        overviewMetricRow("均摊消耗", "142K", "▼ -22%")
-                    }
-                    .frame(width: max(0, proxy.size.width * 0.42 - 10), alignment: .leading)
+                    PreviewSparkline(values: successSeries, tint: theme.primary.primary, height: 56)
                 }
+                .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
+
+                Rectangle()
+                    .fill(theme.neutrals.border.opacity(0.45))
+                    .frame(width: 1, height: 96)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    overviewMetricRow("完成规模", goalText, "▲ +18%")
+                    Divider().overlay(theme.neutrals.border.opacity(0.35))
+                    overviewMetricRow("单任务耗时", "6.4m", "▼ -28%")
+                    Divider().overlay(theme.neutrals.border.opacity(0.35))
+                    overviewMetricRow("均摊消耗", "142K", "▼ -22%")
+                }
+                .frame(minWidth: 180, maxWidth: 280, alignment: .leading)
             }
-            .frame(height: 126)
+            .frame(minHeight: 126)
             Button {
                 withAnimation(speed.spring()) { drawerExpanded.toggle() }
             } label: {
@@ -230,16 +228,18 @@ private struct PreviewAgentOverviewSection: View {
                 let reworkRatio = Double(point.reworkCount) / Double(total)
                 HStack(spacing: 8) {
                     Text(point.label).font(.caption2.monospacedDigit()).frame(width: 40, alignment: .leading)
-                    GeometryReader { proxy in
-                        HStack(spacing: 3) {
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(Color.green.opacity(0.85))
-                                .frame(width: max(12, proxy.size.width * passRatio * 0.86))
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(Color.orange.opacity(0.85))
-                                .frame(width: max(6, proxy.size.width * reworkRatio * 0.86))
+                    Canvas { context, size in
+                        guard size.width > 0, size.height > 0 else { return }
+                        let passWidth = max(12, size.width * CGFloat(passRatio) * 0.86)
+                        let reworkWidth = max(6, min(size.width - passWidth - 3, size.width * CGFloat(reworkRatio) * 0.86))
+                        let passRect = CGRect(x: 0, y: 0, width: min(passWidth, size.width), height: size.height)
+                        context.fill(RoundedRectangle(cornerRadius: 3).path(in: passRect), with: .color(Color.green.opacity(0.85)))
+                        if reworkWidth > 0 {
+                            let rwRect = CGRect(x: min(size.width, passRect.maxX + 3), y: 0, width: max(0, min(reworkWidth, size.width - passRect.maxX - 3)), height: size.height)
+                            context.fill(RoundedRectangle(cornerRadius: 3).path(in: rwRect), with: .color(Color.orange.opacity(0.85)))
                         }
                     }
+                    .frame(maxWidth: .infinity)
                     .frame(height: 12)
                     Text(
                         alternateMode

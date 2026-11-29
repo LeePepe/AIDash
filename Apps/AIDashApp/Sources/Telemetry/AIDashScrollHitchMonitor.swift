@@ -52,7 +52,11 @@ final class AIDashScrollHitchMonitor {
         activeSection != nil
     }
 
-    func beginScroll(section: String, startSamplingLoop: Bool = true) {
+    var isSampleLoopActive: Bool {
+        samplingTask != nil
+    }
+
+    func beginScroll(section: String, startSamplingLoop: Bool = false) {
         if let activeSection, activeSection != section {
             endScroll()
         }

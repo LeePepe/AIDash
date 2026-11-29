@@ -211,7 +211,7 @@ def test_work_status_snapshot_reports_missing_and_unknown_honestly(tmp_path):
 
 def test_work_status_snapshot_v2_cohorts_time_series_repo_groups_focus_and_role_relay():
     stream_rows = [
-        # Pre-upgrade legacy goal on day 2026-11-20 (R2 rework, team-lead v18)
+        # Pre-upgrade legacy goal on day 2026-11-20 (R3+ rework, team-lead v18)
         {
             "session_uid": "sw:pre1",
             "source": "copilot_cli",
@@ -222,7 +222,7 @@ def test_work_status_snapshot_v2_cohorts_time_series_repo_groups_focus_and_role_
             "repo_name": "OwnerOrg/SampleRepo",
             "branch_name": "feat/goal-legacy-v18",
             "goal_status": "done",
-            "review_round_badge": "R2",
+            "review_round_badge": "R3+",
             "role_key": "m1",
             "model_id": "gpt-6.1-sol",
             "summary_label": "Coordinate legacy task slices",
@@ -235,7 +235,7 @@ def test_work_status_snapshot_v2_cohorts_time_series_repo_groups_focus_and_role_
             "search_read_calls": 4,
             "code_edit_calls": 2,
             "verify_script_calls": 2,
-            "spin_rework_calls": 2,
+            "spin_rework_calls": 3,
             "files_changed_count": 3,
             "commits_count": 2,
             "pr_number": 301,
@@ -540,3 +540,243 @@ def test_work_status_snapshot_v2_cohorts_time_series_repo_groups_focus_and_role_
     assert trend["first_pass_rate_pct"] == 33.3
     assert trend["first_pass_delta_pct"] is not None
     assert trend["spin_rework_delta_pct"] < 0.0
+
+
+def test_focus_bucket_folds_stale_active_and_minor_spin_noise_while_keeping_real_anomalies():
+    rows = [
+        # 1. Stale "active" session (>48h inactive before 2026-11-29) -> folds into steady_delivered
+        {
+            "session_uid": "sw:stale-active",
+            "source": "copilot_cli",
+            "session_id_short": "10000001",
+            "goal_id": "goal-stale-active",
+            "is_unassigned_bucket": 0,
+            "goal_title": "Ten-Day-Old Unclosed Active Session",
+            "repo_name": "OwnerOrg/SampleRepo",
+            "branch_name": "feat/stale-active",
+            "goal_status": "active",
+            "review_round_badge": "R1",
+            "role_key": "writer",
+            "model_id": "gpt-5.6-luna",
+            "summary_label": "Old session without closeout",
+            "started_at": "2026-11-19T08:00:00Z",
+            "ended_at": "2026-11-19T08:15:00Z",
+            "duration_sec": 900.0,
+            "turn_count": 6,
+            "total_tokens": 18000,
+            "skills_json": '["team-lead"]',
+            "search_read_calls": 6,
+            "code_edit_calls": 3,
+            "verify_script_calls": 1,
+            "spin_rework_calls": 0,
+            "files_changed_count": 2,
+            "commits_count": 1,
+            "pr_number": 401,
+            "slow_or_failed_scripts_json": "[]",
+            "ref_hit_count": 1,
+            "script_call_count": 1,
+            "ref_skills_csv": "team-lead",
+            "script_skills_csv": "team-lead",
+            "cst_day": "2026-11-19",
+            "goal_latest_day": "2026-11-19",
+            "window_start": "2026-11-16",
+            "window_end": "2026-11-29",
+            "window_cst": "14d",
+            "source_as_of": "2026-11-29",
+            "sample_size": 5,
+        },
+        # 2. Delivered goal with minor 1-call spin noise (<3 calls / <15%) -> folds into steady_delivered
+        {
+            "session_uid": "sw:minor-spin",
+            "source": "copilot_cli",
+            "session_id_short": "10000002",
+            "goal_id": "goal-minor-spin",
+            "is_unassigned_bucket": 0,
+            "goal_title": "Clean Goal With Single Retry",
+            "repo_name": "OwnerOrg/SampleRepo",
+            "branch_name": "feat/minor-spin",
+            "goal_status": "done",
+            "review_round_badge": "R2",
+            "role_key": "writer",
+            "model_id": "gpt-5.6-luna",
+            "summary_label": "One minor retry then green",
+            "started_at": "2026-11-28T04:00:00Z",
+            "ended_at": "2026-11-28T04:12:00Z",
+            "duration_sec": 720.0,
+            "turn_count": 8,
+            "total_tokens": 21000,
+            "skills_json": '["team-lead"]',
+            "search_read_calls": 8,
+            "code_edit_calls": 6,
+            "verify_script_calls": 5,
+            "spin_rework_calls": 1,
+            "files_changed_count": 3,
+            "commits_count": 1,
+            "pr_number": 402,
+            "slow_or_failed_scripts_json": "[]",
+            "ref_hit_count": 1,
+            "script_call_count": 1,
+            "ref_skills_csv": "team-lead",
+            "script_skills_csv": "team-lead",
+            "cst_day": "2026-11-28",
+            "goal_latest_day": "2026-11-28",
+            "window_start": "2026-11-16",
+            "window_end": "2026-11-29",
+            "window_cst": "14d",
+            "source_as_of": "2026-11-29",
+            "sample_size": 5,
+        },
+        # 3. Stale blocked goal (>48h old, explicitly blocked) -> stays in active_or_blocked
+        {
+            "session_uid": "sw:blocked-old",
+            "source": "copilot_cli",
+            "session_id_short": "10000003",
+            "goal_id": "goal-explicit-blocked",
+            "is_unassigned_bucket": 0,
+            "goal_title": "Explicitly Blocked Goal",
+            "repo_name": "OwnerOrg/SampleRepo",
+            "branch_name": "feat/blocked",
+            "goal_status": "blocked",
+            "review_round_badge": None,
+            "role_key": "m1",
+            "model_id": "gpt-6.1-sol",
+            "summary_label": "Waiting on external credential",
+            "started_at": "2026-11-20T02:00:00Z",
+            "ended_at": "2026-11-20T02:10:00Z",
+            "duration_sec": 600.0,
+            "turn_count": 4,
+            "total_tokens": 12000,
+            "skills_json": '["team-lead"]',
+            "search_read_calls": 4,
+            "code_edit_calls": 0,
+            "verify_script_calls": 1,
+            "spin_rework_calls": 0,
+            "files_changed_count": 0,
+            "commits_count": 0,
+            "pr_number": None,
+            "slow_or_failed_scripts_json": "[]",
+            "ref_hit_count": 1,
+            "script_call_count": 1,
+            "ref_skills_csv": "team-lead",
+            "script_skills_csv": "team-lead",
+            "cst_day": "2026-11-20",
+            "goal_latest_day": "2026-11-20",
+            "window_start": "2026-11-16",
+            "window_end": "2026-11-29",
+            "window_cst": "14d",
+            "source_as_of": "2026-11-29",
+            "sample_size": 5,
+        },
+        # 4. Recent active goal (<48h within reference) -> stays in active_or_blocked
+        {
+            "session_uid": "sw:recent-active",
+            "source": "copilot_cli",
+            "session_id_short": "10000004",
+            "goal_id": "goal-recent-active",
+            "is_unassigned_bucket": 0,
+            "goal_title": "Fresh Active Goal",
+            "repo_name": "OwnerOrg/SampleRepo",
+            "branch_name": "feat/fresh-active",
+            "goal_status": "active",
+            "review_round_badge": None,
+            "role_key": "writer",
+            "model_id": "gpt-5.6-luna",
+            "summary_label": "Currently implementing slice",
+            "started_at": "2026-11-29T06:00:00Z",
+            "ended_at": "2026-11-29T06:10:00Z",
+            "duration_sec": 600.0,
+            "turn_count": 5,
+            "total_tokens": 14000,
+            "skills_json": '["team-lead"]',
+            "search_read_calls": 3,
+            "code_edit_calls": 2,
+            "verify_script_calls": 1,
+            "spin_rework_calls": 0,
+            "files_changed_count": 2,
+            "commits_count": 0,
+            "pr_number": None,
+            "slow_or_failed_scripts_json": "[]",
+            "ref_hit_count": 1,
+            "script_call_count": 1,
+            "ref_skills_csv": "team-lead",
+            "script_skills_csv": "team-lead",
+            "cst_day": "2026-11-29",
+            "goal_latest_day": "2026-11-29",
+            "window_start": "2026-11-16",
+            "window_end": "2026-11-29",
+            "window_cst": "14d",
+            "source_as_of": "2026-11-29",
+            "sample_size": 5,
+        },
+        # 5. Delivered goal with severe spin rework (>=3 calls and >=15%) -> enters post_fix_collision
+        {
+            "session_uid": "sw:high-spin",
+            "source": "copilot_cli",
+            "session_id_short": "10000005",
+            "goal_id": "goal-severe-spin",
+            "is_unassigned_bucket": 0,
+            "goal_title": "High Spin Rework Goal",
+            "repo_name": "OwnerOrg/SampleRepo",
+            "branch_name": "feat/severe-spin",
+            "goal_status": "done",
+            "review_round_badge": "R1",
+            "role_key": "writer",
+            "model_id": "gpt-5.6-luna",
+            "summary_label": "Repeated failed script loops",
+            "started_at": "2026-11-28T10:00:00Z",
+            "ended_at": "2026-11-28T10:25:00Z",
+            "duration_sec": 1500.0,
+            "turn_count": 12,
+            "total_tokens": 35000,
+            "skills_json": '["team-lead"]',
+            "search_read_calls": 6,
+            "code_edit_calls": 4,
+            "verify_script_calls": 2,
+            "spin_rework_calls": 4,
+            "files_changed_count": 3,
+            "commits_count": 2,
+            "pr_number": 405,
+            "slow_or_failed_scripts_json": "[]",
+            "ref_hit_count": 1,
+            "script_call_count": 1,
+            "ref_skills_csv": "team-lead",
+            "script_skills_csv": "team-lead",
+            "cst_day": "2026-11-28",
+            "goal_latest_day": "2026-11-28",
+            "window_start": "2026-11-16",
+            "window_end": "2026-11-29",
+            "window_cst": "14d",
+            "source_as_of": "2026-11-29",
+            "sample_size": 5,
+        },
+    ]
+
+    snap = wss.build_work_status_snapshot(
+        rows,
+        skill_version_watermarks=[
+            {"goal_id": "goal-minor-spin", "skill": "team-lead", "skill_version": "v19@1a2b3c4", "is_post_fix": 0, "occurrence_count": 0},
+        ],
+        table_present=True,
+    )
+    by_gid = {g["goal_id"]: g for g in snap["goals"]}
+
+    assert by_gid["goal-stale-active"]["focus_bucket"] == "steady_delivered"
+    assert by_gid["goal-stale-active"]["is_focus_anomaly"] is False
+
+    assert by_gid["goal-minor-spin"]["focus_bucket"] == "steady_delivered"
+    assert by_gid["goal-minor-spin"]["is_focus_anomaly"] is False
+    assert by_gid["goal-minor-spin"]["skill_watermarks"][0]["watermark_state"] == "post_fix_clean"
+
+    assert by_gid["goal-explicit-blocked"]["focus_bucket"] == "active_or_blocked"
+    assert by_gid["goal-explicit-blocked"]["is_focus_anomaly"] is True
+
+    assert by_gid["goal-recent-active"]["focus_bucket"] == "active_or_blocked"
+    assert by_gid["goal-recent-active"]["is_focus_anomaly"] is True
+
+    assert by_gid["goal-severe-spin"]["focus_bucket"] == "post_fix_collision"
+    assert by_gid["goal-severe-spin"]["is_focus_anomaly"] is True
+
+    repo_groups = snap["repo_delivered_groups"]
+    assert len(repo_groups) == 1
+    assert set(repo_groups[0]["goal_ids"]) == {"goal-stale-active", "goal-minor-spin"}
+

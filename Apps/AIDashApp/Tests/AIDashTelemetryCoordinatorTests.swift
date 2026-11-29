@@ -632,6 +632,27 @@ struct AIDashTelemetryCoordinatorTests {
             .map(String.init)
         #expect(updatedLines.count == 2)
 
+        // Default beginScroll does NOT spawn an unsolicited 16ms MainActor polling loop
+        let defaultMonitor = AIDashScrollHitchMonitor(
+            monotonicNow: { .milliseconds(clockMs) },
+            onSessionCompleted: { _ in }
+        )
+        defaultMonitor.beginScroll(section: "goalWorkStream")
+        #expect(defaultMonitor.isScrolling)
+        #expect(!defaultMonitor.isSampleLoopActive)
+        _ = defaultMonitor.endScroll()
+        #expect(!defaultMonitor.isScrolling)
+
+        // Explicit startSamplingLoop: true remains supported for synthetic frame tests
+        let explicitLoopMonitor = AIDashScrollHitchMonitor(
+            monotonicNow: { .milliseconds(clockMs) },
+            onSessionCompleted: { _ in }
+        )
+        explicitLoopMonitor.beginScroll(section: "goalWorkStream", startSamplingLoop: true)
+        #expect(explicitLoopMonitor.isSampleLoopActive)
+        _ = explicitLoopMonitor.endScroll()
+        #expect(!explicitLoopMonitor.isSampleLoopActive)
+
         // XCTest environment guard returns nil default path so tests never touch live ~/.aidash-state
         #expect(AIDashTelemetryCoordinator.defaultScrollLogFileURL(environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"]) == nil)
         #expect(AIDashTelemetryCoordinator.defaultScrollLogFileURL(environment: [:])?.path.hasSuffix("/.aidash-state/scroll-telemetry.jsonl") == true)

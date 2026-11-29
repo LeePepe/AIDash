@@ -901,69 +901,67 @@ private struct WorkStreamAsymmetricConvergenceHeader: View {
                 .lineLimit(1)
             }
 
-            GeometryReader { proxy in
-                HStack(alignment: .center, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(DashboardL10n.tr("dashboard.work_status.metric_first_pass", "一次过审率"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(firstPassValue)
-                                .font(.system(size: 40, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(theme.neutrals.text1)
-                            if let firstPassDelta {
-                                Text(firstPassDelta)
-                                    .font(.caption.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(theme.neutrals.text2)
-                            }
-                        }
-                        WorkStreamTrendMiniSparkline(
-                            values: firstPassSeries,
-                            tint: theme.primary.primary,
-                            height: 42
-                        )
-                    }
-                    .frame(width: max(0, proxy.size.width * 0.42 - 10), alignment: .leading)
-                    .captureDashboardGeometry(id: "work-convergence-trend-strip", role: "trendStrip")
-
-                    Rectangle()
-                        .fill(theme.neutrals.border.opacity(0.45))
-                        .frame(width: 1)
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        convergenceMetricRow(
-                            title: DashboardL10n.tr("dashboard.work_status.metric_median_duration", "单 Goal 中位耗时"),
-                            value: durationValue,
-                            delta: durationDelta
-                        )
-                        Divider().overlay(theme.neutrals.border.opacity(0.35))
-                        convergenceMetricRow(
-                            title: DashboardL10n.tr("dashboard.work_status.metric_spin_rework", "重试空转占比"),
-                            value: spinValue,
-                            delta: spinDelta
-                        )
-                    }
-                    .frame(width: max(0, proxy.size.width * 0.26 - 10), alignment: .leading)
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(DashboardL10n.tr("dashboard.work_status.cohort_strip_title", "技能版本前后对比"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        if snapshot.skillVersionCohorts.isEmpty {
-                            Text(DashboardL10n.tr("dashboard.work_status.cohort_empty", "暂无版本对照样本"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(snapshot.skillVersionCohorts.prefix(3)) { cohort in
-                                cohortPill(cohort)
-                            }
+            HStack(alignment: .center, spacing: 20) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(DashboardL10n.tr("dashboard.work_status.metric_first_pass", "一次过审率"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(firstPassValue)
+                            .font(.system(size: 40, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(theme.neutrals.text1)
+                        if let firstPassDelta {
+                            Text(firstPassDelta)
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(theme.neutrals.text2)
                         }
                     }
-                    .frame(width: max(0, proxy.size.width * 0.32 - 10), alignment: .leading)
-                    .captureDashboardGeometry(id: "work-skill-cohort-strip", role: "cohortStrip")
+                    WorkStreamTrendMiniSparkline(
+                        values: firstPassSeries,
+                        tint: theme.primary.primary,
+                        height: 42
+                    )
                 }
+                .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
+                .captureDashboardGeometry(id: "work-convergence-trend-strip", role: "trendStrip")
+
+                Rectangle()
+                    .fill(theme.neutrals.border.opacity(0.45))
+                    .frame(width: 1, height: 84)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    convergenceMetricRow(
+                        title: DashboardL10n.tr("dashboard.work_status.metric_median_duration", "单 Goal 中位耗时"),
+                        value: durationValue,
+                        delta: durationDelta
+                    )
+                    Divider().overlay(theme.neutrals.border.opacity(0.35))
+                    convergenceMetricRow(
+                        title: DashboardL10n.tr("dashboard.work_status.metric_spin_rework", "重试空转占比"),
+                        value: spinValue,
+                        delta: spinDelta
+                    )
+                }
+                .frame(minWidth: 180, maxWidth: 260, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(DashboardL10n.tr("dashboard.work_status.cohort_strip_title", "技能版本前后对比"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if snapshot.skillVersionCohorts.isEmpty {
+                        Text(DashboardL10n.tr("dashboard.work_status.cohort_empty", "暂无版本对照样本"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(snapshot.skillVersionCohorts.prefix(3)) { cohort in
+                            cohortPill(cohort)
+                        }
+                    }
+                }
+                .frame(minWidth: 220, maxWidth: 320, alignment: .leading)
+                .captureDashboardGeometry(id: "work-skill-cohort-strip", role: "cohortStrip")
             }
             .frame(minHeight: 126)
         }
@@ -1028,6 +1026,134 @@ private struct WorkStreamAsymmetricConvergenceHeader: View {
     }
 }
 
+public struct WorkStreamPartitionCacheKey: Equatable, Sendable {
+    public let snapshot: WorkStatusWorkbenchSnapshot
+    public let filter: GoalWorkStreamFilter
+    public let selectedCohortID: String?
+    public let hierarchyVariant: GoalStreamHierarchyVariant
+}
+
+public struct WorkStreamDerivedPartition: Equatable, Sendable {
+    public let filteredGoals: [WorkStatusGoalRow]
+    public let visibleAssignedCount: Int
+    public let focusGoals: [WorkStatusGoalRow]
+    public let visibleFocusGoals: [WorkStatusGoalRow]
+    public let steadyGoals: [WorkStatusGoalRow]
+    public let unassignedGoals: [WorkStatusGoalRow]
+    public let repoGroups: [WorkStatusRepoDeliveredGroup]
+    public let repoGoalsByRepo: [String: [WorkStatusGoalRow]]
+    public let activeCohort: WorkStatusSkillVersionCohort?
+    public let cohortBeforeGoals: [WorkStatusGoalRow]
+    public let cohortAfterGoals: [WorkStatusGoalRow]
+
+    public static func compute(
+        snapshot: WorkStatusWorkbenchSnapshot,
+        filter: GoalWorkStreamFilter,
+        selectedCohortID: String?,
+        hierarchyVariant: GoalStreamHierarchyVariant = .focusTopWithRepoAccordion
+    ) -> WorkStreamDerivedPartition {
+        let filtered = snapshot.goals.filter { filter.matches($0) }
+        var focus: [WorkStatusGoalRow] = []
+        var steady: [WorkStatusGoalRow] = []
+        var unassigned: [WorkStatusGoalRow] = []
+        focus.reserveCapacity(min(filtered.count, 32))
+        steady.reserveCapacity(filtered.count)
+
+        for goal in filtered {
+            if goal.isUnassignedBucket {
+                unassigned.append(goal)
+            } else if goal.isFocusAnomaly {
+                focus.append(goal)
+            } else {
+                steady.append(goal)
+            }
+        }
+
+        let groups: [WorkStatusRepoDeliveredGroup] = {
+            if filter == .all && !snapshot.repoDeliveredGroups.isEmpty {
+                return snapshot.repoDeliveredGroups
+            }
+            return WorkStatusDerivationHelper.deriveRepoDeliveredGroups(from: steady)
+        }()
+        let steadyByID = Dictionary(steady.map { ($0.goalID, $0) }, uniquingKeysWith: { first, _ in first })
+        var byRepo: [String: [WorkStatusGoalRow]] = [:]
+        byRepo.reserveCapacity(groups.count)
+        for grp in groups {
+            byRepo[grp.repo] = grp.goalIDs.compactMap { steadyByID[$0] }
+        }
+
+        let resolvedCohort: WorkStatusSkillVersionCohort? = {
+            if let cid = selectedCohortID {
+                return snapshot.skillVersionCohorts.first { $0.cohortID == cid }
+            }
+            if hierarchyVariant == .beforeAfterVersionSplit {
+                return snapshot.skillVersionCohorts.first
+            }
+            return nil
+        }()
+        let beforeList: [WorkStatusGoalRow]
+        let afterList: [WorkStatusGoalRow]
+        if let cohort = resolvedCohort {
+            let goalByID = Dictionary(filtered.map { ($0.goalID, $0) }, uniquingKeysWith: { first, _ in first })
+            beforeList = cohort.beforeGoalIDs.compactMap { goalByID[$0] }
+            afterList = cohort.afterGoalIDs.compactMap { goalByID[$0] }
+        } else {
+            beforeList = []
+            afterList = []
+        }
+
+        return WorkStreamDerivedPartition(
+            filteredGoals: filtered,
+            visibleAssignedCount: focus.count + steady.count,
+            focusGoals: focus,
+            visibleFocusGoals: Array(focus.prefix(16)),
+            steadyGoals: steady,
+            unassignedGoals: unassigned,
+            repoGroups: groups,
+            repoGoalsByRepo: byRepo,
+            activeCohort: resolvedCohort,
+            cohortBeforeGoals: beforeList,
+            cohortAfterGoals: afterList
+        )
+    }
+}
+
+@MainActor
+public final class WorkStreamPartitionMemoBox {
+    private var cachedKey: WorkStreamPartitionCacheKey?
+    private var cachedPartition: WorkStreamDerivedPartition?
+    public private(set) var computeCount: Int = 0
+
+    public init() {}
+
+    public func resolve(
+        snapshot: WorkStatusWorkbenchSnapshot,
+        filter: GoalWorkStreamFilter,
+        selectedCohortID: String?,
+        hierarchyVariant: GoalStreamHierarchyVariant
+    ) -> WorkStreamDerivedPartition {
+        let key = WorkStreamPartitionCacheKey(
+            snapshot: snapshot,
+            filter: filter,
+            selectedCohortID: selectedCohortID,
+            hierarchyVariant: hierarchyVariant
+        )
+        if cachedKey == key, let cachedPartition {
+            return cachedPartition
+        }
+        computeCount += 1
+        let computed = WorkStreamDerivedPartition.compute(
+            snapshot: snapshot,
+            filter: filter,
+            selectedCohortID: selectedCohortID,
+            hierarchyVariant: hierarchyVariant
+        )
+        cachedKey = key
+        cachedPartition = computed
+        return computed
+    }
+}
+
 @MainActor
 public struct GoalWorkStreamWorkbenchView: View {
     public let summary: LiveDashboardTelemetryReader.LiveEfficiencySummary?
@@ -1042,6 +1168,7 @@ public struct GoalWorkStreamWorkbenchView: View {
     @State private var expandedRepos: Set<String>
     @State private var isUnassignedExpanded: Bool
     @State private var activeReceipt: SessionReceiptPresentation?
+    @State private var partitionMemo = WorkStreamPartitionMemoBox()
     private let theme = Theme.system
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1184,24 +1311,28 @@ public struct GoalWorkStreamWorkbenchView: View {
     }
 
     private func populatedContent(_ snap: WorkStatusWorkbenchSnapshot) -> some View {
-        let filteredGoals = snap.goals.filter { selectedFilter.matches($0) }
-        let activeCohort = selectedCohortID.flatMap { cid in
-            snap.skillVersionCohorts.first(where: { $0.cohortID == cid })
-        }
+        let partition = partitionMemo.resolve(
+            snapshot: snap,
+            filter: selectedFilter,
+            selectedCohortID: selectedCohortID,
+            hierarchyVariant: hierarchyVariant
+        )
         return VStack(alignment: .leading, spacing: 12) {
             if isLoading || snap.coverageStatus == "partial" {
                 partialOrLoadingStrip(snap)
             }
             topDualTrackConvergenceHeader(snap)
-            filterAndLegendBar(snap: snap, visibleCount: filteredGoals.filter { !$0.isUnassignedBucket }.count)
-            if let activeCohort {
-                cohortComparisonFocusMatrix(cohort: activeCohort, allGoals: filteredGoals)
-            } else if hierarchyVariant == .beforeAfterVersionSplit, let defaultCohort = snap.skillVersionCohorts.first {
-                cohortComparisonFocusMatrix(cohort: defaultCohort, allGoals: filteredGoals)
-            } else if filteredGoals.isEmpty {
+            filterAndLegendBar(snap: snap, visibleCount: partition.visibleAssignedCount)
+            if let activeCohort = partition.activeCohort {
+                cohortComparisonFocusMatrix(
+                    cohort: activeCohort,
+                    beforeGoals: partition.cohortBeforeGoals,
+                    afterGoals: partition.cohortAfterGoals
+                )
+            } else if partition.filteredGoals.isEmpty {
                 scopedEmptyFilterBanner
             } else {
-                threeTierDeflattenedStream(snap: snap, filteredGoals: filteredGoals)
+                threeTierDeflattenedStream(partition: partition)
             }
         }
     }
@@ -1230,10 +1361,11 @@ public struct GoalWorkStreamWorkbenchView: View {
         }
     }
 
-    private func cohortComparisonFocusMatrix(cohort: WorkStatusSkillVersionCohort, allGoals: [WorkStatusGoalRow]) -> some View {
-        let goalByID = Dictionary(allGoals.map { ($0.goalID, $0) }, uniquingKeysWith: { first, _ in first })
-        let beforeGoals = cohort.beforeGoalIDs.compactMap { goalByID[$0] }
-        let afterGoals = cohort.afterGoalIDs.compactMap { goalByID[$0] }
+    private func cohortComparisonFocusMatrix(
+        cohort: WorkStatusSkillVersionCohort,
+        beforeGoals: [WorkStatusGoalRow],
+        afterGoals: [WorkStatusGoalRow]
+    ) -> some View {
         let bReworkInt = WorkStatusFormatter.safeRoundedPercent(cohort.beforeReworkPct)
         let aReworkInt = WorkStatusFormatter.safeRoundedPercent(cohort.afterReworkPct)
         let beforeSubtitle = cohort.beforeFirstPassPct.map {
@@ -1341,8 +1473,10 @@ public struct GoalWorkStreamWorkbenchView: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 6)
             } else {
-                ForEach(goals.prefix(8)) { goal in
-                    goalRowView(goal)
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(goals.prefix(8)) { goal in
+                        goalRowView(goal)
+                    }
                 }
             }
         }
@@ -1353,20 +1487,12 @@ public struct GoalWorkStreamWorkbenchView: View {
 
     @ViewBuilder
     private func threeTierDeflattenedStream(
-        snap: WorkStatusWorkbenchSnapshot,
-        filteredGoals: [WorkStatusGoalRow]
+        partition: WorkStreamDerivedPartition
     ) -> some View {
-        let focusGoals = filteredGoals.filter { !$0.isUnassignedBucket && $0.isFocusAnomaly }
-        let steadyGoals = filteredGoals.filter { !$0.isUnassignedBucket && !$0.isFocusAnomaly }
-        let unassignedGoals = filteredGoals.filter(\.isUnassignedBucket)
-
-        let repoGroups: [WorkStatusRepoDeliveredGroup] = {
-            if selectedFilter == .all && !snap.repoDeliveredGroups.isEmpty {
-                return snap.repoDeliveredGroups
-            }
-            return WorkStatusDerivationHelper.deriveRepoDeliveredGroups(from: steadyGoals)
-        }()
-        let steadyByID = Dictionary(steadyGoals.map { ($0.goalID, $0) }, uniquingKeysWith: { first, _ in first })
+        let focusGoals = partition.focusGoals
+        let steadyGoals = partition.steadyGoals
+        let unassignedGoals = partition.unassignedGoals
+        let repoGroups = partition.repoGroups
 
         VStack(alignment: .leading, spacing: 14) {
             // Tier 1: Pinned Focus Anomalies (Active/Blocked + Post-Fix Collision / Multi-Round Rework)
@@ -1396,8 +1522,10 @@ public struct GoalWorkStreamWorkbenchView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(theme.neutrals.inner, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     } else {
-                        ForEach(Array(focusGoals.prefix(16))) { goal in
-                            goalRowView(goal)
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(partition.visibleFocusGoals) { goal in
+                                goalRowView(goal)
+                            }
                         }
                     }
                 }
@@ -1418,8 +1546,13 @@ public struct GoalWorkStreamWorkbenchView: View {
                         ),
                         isException: false
                     )
-                    ForEach(repoGroups) { group in
-                        repoFoldedAccordionCard(group: group, steadyByID: steadyByID)
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(repoGroups) { group in
+                            repoFoldedAccordionCard(
+                                group: group,
+                                repoGoals: partition.repoGoalsByRepo[group.repo] ?? []
+                            )
+                        }
                     }
                 }
                 .captureDashboardGeometry(id: "work-tier-repo-folded", role: "repoFoldSection")
@@ -1458,10 +1591,9 @@ public struct GoalWorkStreamWorkbenchView: View {
 private extension GoalWorkStreamWorkbenchView {
     private func repoFoldedAccordionCard(
         group: WorkStatusRepoDeliveredGroup,
-        steadyByID: [String: WorkStatusGoalRow]
+        repoGoals: [WorkStatusGoalRow]
     ) -> some View {
         let isRepoExpanded = expandedRepos.contains(group.repo)
-        let repoGoals = group.goalIDs.compactMap { steadyByID[$0] }
         let fpText = group.firstPassRatePct.map { "\(WorkStatusFormatter.safeRoundedPercent($0))% 一次过审" } ?? "平稳完结"
         let medText = group.medianDurationSec.map { "中位 \(WorkStatusFormatter.durationText($0))" }
             ?? "累计 \(WorkStatusFormatter.durationText(group.totalDurationSec))"
@@ -1526,7 +1658,7 @@ private extension GoalWorkStreamWorkbenchView {
             if isRepoExpanded && !repoGoals.isEmpty {
                 Divider()
                     .padding(.horizontal, 12)
-                VStack(alignment: .leading, spacing: 6) {
+                LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(repoGoals) { goal in
                         goalRowView(goal)
                     }
@@ -1626,6 +1758,7 @@ private extension GoalWorkStreamWorkbenchView {
                 )
             }
         )
+        .equatable()
     }
 
     private func toggleRepo(_ repo: String) {
@@ -1919,7 +2052,7 @@ private extension GoalWorkStreamWorkbenchView {
 }
 
 @MainActor
-private struct GoalWorkStreamExpandableRow: View {
+private struct GoalWorkStreamExpandableRow: View, Equatable {
     let goal: WorkStatusGoalRow
     let isExpanded: Bool
     let diagnosticVariant: GoalExpandedDiagnosticVariant
@@ -1929,6 +2062,14 @@ private struct GoalWorkStreamExpandableRow: View {
     let onOpenSessionReceipt: (WorkStatusSessionReceipt) -> Void
     @State private var showAllChildSessions = false
     private let theme = Theme.system
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.goal == rhs.goal
+            && lhs.isExpanded == rhs.isExpanded
+            && lhs.diagnosticVariant == rhs.diagnosticVariant
+            && lhs.locale == rhs.locale
+            && lhs.reduceMotion == rhs.reduceMotion
+    }
 
     init(
         goal: WorkStatusGoalRow,

@@ -1601,7 +1601,7 @@ public struct AIDashMacWorkspaceView: View {
             }
             .onScrollPhaseChange { _, newPhase in
                 if newPhase.isScrolling {
-                    scrollHitchMonitor?.beginScroll(section: store.selectedSection.rawValue)
+                    scrollHitchMonitor?.beginScroll(section: store.selectedSection.rawValue, startSamplingLoop: false)
                 } else {
                     scrollHitchMonitor?.endScroll()
                 }
