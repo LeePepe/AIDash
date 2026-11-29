@@ -253,8 +253,12 @@ public final class AIDashQAIntrospectionService {
         )
     }
 
-    public func retrySnapshot() {
+    public func retry() {
         writeSnapshot()
+    }
+
+    public func retrySnapshot() {
+        retry()
     }
 
     public func writeSnapshot() {
