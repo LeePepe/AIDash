@@ -99,10 +99,58 @@ _ACTIVE_STATUSES: frozenset[str] = frozenset(
     {"active", "in_progress", "in_review", "blocked", "planning", "accepting", "ready"}
 )
 _DONE_STATUSES: frozenset[str] = frozenset({"done", "merged", "completed"})
+_ACTIVE_STALE_WINDOW_SEC: float = 48.0 * 3600.0
+_SEVERE_SPIN_MIN_CALLS: int = 3
+_SEVERE_SPIN_MIN_PCT: float = 15.0
 
 _VERSION_TOKEN_RE = re.compile(
     r"(?:^\d+\.\d+\.\d+\+)?(?P<ver>v(?P<num>\d+))(?:@(?P<sha>[0-9a-fA-F]{4,40}))?$"
 )
+
+
+def _parse_utc_timestamp(raw: Any, *, end_of_day_cst: bool = False) -> datetime | None:
+    if raw in (None, ""):
+        return None
+    txt = str(raw).strip()
+    if not txt:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", txt):
+        txt = f"{txt}T23:59:59+08:00" if end_of_day_cst else f"{txt}T00:00:00+08:00"
+    elif txt.endswith("Z"):
+        txt = f"{txt[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)  # noqa: UP017
+    return parsed.astimezone(timezone.utc)  # noqa: UP017
+
+
+def _is_within_active_horizon(
+    latest_activity_at: Any,
+    reference_dt: datetime | None,
+    *,
+    horizon_sec: float = _ACTIVE_STALE_WINDOW_SEC,
+) -> bool:
+    if reference_dt is None:
+        return True
+    act_dt = _parse_utc_timestamp(latest_activity_at, end_of_day_cst=False)
+    if act_dt is None:
+        return True
+    return (reference_dt - act_dt).total_seconds() <= horizon_sec
+
+
+def _is_severe_rework_collision(
+    *,
+    review_round_badge: str | None,
+    spin_rework_calls: int,
+    spin_rework_pct: float,
+) -> bool:
+    badge = str(review_round_badge or "").strip().upper()
+    if badge == "R3+":
+        return True
+    return int(spin_rework_calls or 0) >= _SEVERE_SPIN_MIN_CALLS and float(spin_rework_pct or 0.0) >= _SEVERE_SPIN_MIN_PCT
 
 
 def _clean_skill_version(raw: Any) -> tuple[str | None, int | None, str | None]:
@@ -412,22 +460,29 @@ def _classify_goal_focus_bucket(
     *,
     is_unassigned: bool,
     status: str,
+    latest_activity_at: str | None = None,
+    reference_dt: datetime | None = None,
     review_round_badge: str | None,
     spin_rework_calls: int,
+    spin_rework_pct: float = 0.0,
     ai_signals: Sequence[Mapping[str, Any]],
     has_post_fix_recurrence: bool,
 ) -> tuple[str, bool]:
+    _ = ai_signals
     if is_unassigned:
         return "unassigned_daily", False
     norm_status = str(status or "active").strip().lower()
-    if norm_status in _ACTIVE_STATUSES or norm_status not in (_DONE_STATUSES | {"cancelled", "canceled", "daily"}):
+    if norm_status == "blocked":
         return "active_or_blocked", True
-    has_warning_signal = any(str(sig.get("severity") or "") == "warning" for sig in ai_signals)
-    if (
-        has_post_fix_recurrence
-        or review_round_badge in {"R2", "R3+"}
-        or int(spin_rework_calls or 0) > 0
-        or has_warning_signal
+    is_active_like = norm_status in _ACTIVE_STATUSES or norm_status not in (
+        _DONE_STATUSES | {"cancelled", "canceled", "daily"}
+    )
+    if is_active_like and _is_within_active_horizon(latest_activity_at, reference_dt):
+        return "active_or_blocked", True
+    if has_post_fix_recurrence or _is_severe_rework_collision(
+        review_round_badge=review_round_badge,
+        spin_rework_calls=spin_rework_calls,
+        spin_rework_pct=spin_rework_pct,
     ):
         return "post_fix_collision", True
     return "steady_delivered", False
@@ -436,6 +491,8 @@ def _classify_goal_focus_bucket(
 def _resolve_skill_watermarks_and_cohorts(
     goals_out: list[dict[str, Any]],
     raw_watermarks: Sequence[Mapping[str, Any]],
+    *,
+    reference_dt: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Enrich `goals_out[*]['skill_watermarks']` + focus buckets and build `skill_version_cohorts`."""
     wm_rows = [dict(r) for r in raw_watermarks if isinstance(r, Mapping)]
@@ -527,9 +584,13 @@ def _resolve_skill_watermarks_and_cohorts(
 
         g_watermarks: list[dict[str, Any]] = []
         has_post_fix_recurring = False
-        g_rework_collision = (
-            g.get("review_round_badge") in {"R2", "R3+"}
-            or int((g.get("action_split") or {}).get("spin_rework_calls") or 0) > 0
+        g_split = g.get("action_split") or {}
+        g_sw_calls = int(g_split.get("spin_rework_calls") or 0)
+        g_sw_pct = float(g_split.get("spin_rework_pct") or 0.0)
+        g_rework_collision = _is_severe_rework_collision(
+            review_round_badge=g.get("review_round_badge"),
+            spin_rework_calls=g_sw_calls,
+            spin_rework_pct=g_sw_pct,
         )
 
         for sk in touched_skills:
@@ -617,8 +678,11 @@ def _resolve_skill_watermarks_and_cohorts(
         fbucket, is_focus = _classify_goal_focus_bucket(
             is_unassigned=False,
             status=str(g.get("status") or "active"),
+            latest_activity_at=g.get("latest_activity_at"),
+            reference_dt=reference_dt,
             review_round_badge=g.get("review_round_badge"),
-            spin_rework_calls=int((g.get("action_split") or {}).get("spin_rework_calls") or 0),
+            spin_rework_calls=g_sw_calls,
+            spin_rework_pct=g_sw_pct,
             ai_signals=g.get("ai_signals") or [],
             has_post_fix_recurrence=has_post_fix_recurring,
         )
@@ -1229,14 +1293,35 @@ def build_work_status_snapshot(
                 "occurrence_count": 1,
             })
 
-    skill_version_cohorts = _resolve_skill_watermarks_and_cohorts(goals_out, collected_watermarks)
+    sample_size = max(sample_candidates) if sample_candidates else len(rows)
+    source_as_of = max(as_of_candidates) if as_of_candidates else None
+    window_end_val = max(w_end_candidates) if w_end_candidates else None
+    latest_goal_dt = max(
+        (
+            dt
+            for g_item in goals_out
+            if not g_item.get("is_unassigned_bucket")
+            for dt in [_parse_utc_timestamp(g_item.get("latest_activity_at"), end_of_day_cst=False)]
+            if dt is not None
+        ),
+        default=None,
+    )
+    anchor_day_dt = _parse_utc_timestamp(source_as_of or window_end_val, end_of_day_cst=True)
+    if anchor_day_dt is not None and latest_goal_dt is not None:
+        reference_dt = max(anchor_day_dt, latest_goal_dt)
+    else:
+        reference_dt = anchor_day_dt or latest_goal_dt
+
+    skill_version_cohorts = _resolve_skill_watermarks_and_cohorts(
+        goals_out,
+        collected_watermarks,
+        reference_dt=reference_dt,
+    )
     time_series, trend_summary = _build_time_series_and_trend_summary(rows, goals_out)
     repo_delivered_groups = _build_repo_delivered_groups(goals_out)
     for g_item in goals_out:
         g_item.pop("_latest_day", None)
 
-    sample_size = max(sample_candidates) if sample_candidates else len(rows)
-    source_as_of = max(as_of_candidates) if as_of_candidates else None
     eff_window_cst = (
         str(rows[0].get("window_cst"))
         if rows and rows[0].get("window_cst")
@@ -1273,7 +1358,7 @@ def build_work_status_snapshot(
         .isoformat(timespec="seconds").replace("+00:00", "Z"),
         "window_cst": eff_window_cst,
         "window_start": min(w_start_candidates) if w_start_candidates else None,
-        "window_end": max(w_end_candidates) if w_end_candidates else None,
+        "window_end": window_end_val,
         "source_as_of": source_as_of,
         "sample_size": sample_size,
         "coverage_status": coverage_status,
