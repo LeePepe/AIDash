@@ -33,6 +33,7 @@
         <string>/.config/herdr/</string>
         <string>/Library/LaunchAgents/</string>
         <string>/Library/Application Support/AIDash/jobs/</string>
+        <string>/Library/Application Support/AIDash/qa/</string>
     </array>
     <key>com.apple.security.temporary-exception.sbpl</key>
     <array>

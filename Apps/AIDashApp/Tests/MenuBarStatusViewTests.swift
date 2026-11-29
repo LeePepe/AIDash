@@ -48,5 +48,28 @@ struct MenuBarStatusViewTests {
         #expect(MenuBarStatusView.compactStorageAvailable(69_814_691_430) == "65.0G")
         #expect(MenuBarStatusView.compactStorageAvailable(280 * 1_073_741_824) == "280G")
     }
+
+    @Test("status bar accessibility identifiers remain deterministic")
+    func accessibilityIdentifiersRemainDeterministic() {
+        let ids: Set<String> = [
+            MenuBarStatusView.AccessibilityIdentifiers.root,
+            MenuBarStatusView.AccessibilityIdentifiers.cpu,
+            MenuBarStatusView.AccessibilityIdentifiers.memory,
+            MenuBarStatusView.AccessibilityIdentifiers.storage,
+            MenuBarStatusView.AccessibilityIdentifiers.tokenHeader,
+            MenuBarStatusView.AccessibilityIdentifiers.granularityPicker,
+            MenuBarStatusView.AccessibilityIdentifiers.tokenChart,
+            MenuBarStatusView.AccessibilityIdentifiers.cliTile(.claude),
+            MenuBarStatusView.AccessibilityIdentifiers.scheduledJobs,
+            MenuBarStatusView.AccessibilityIdentifiers.openBriefing,
+            MenuBarStatusView.AccessibilityIdentifiers.settings,
+            MenuBarStatusView.AccessibilityIdentifiers.about,
+            MenuBarStatusView.AccessibilityIdentifiers.quit
+        ]
+        #expect(ids.count == 13)
+        #expect(ids.contains("menubar.cli.tile.claude"))
+        #expect(MenuBarStatusView.AccessibilityIdentifiers.cliTile(.codex) == "menubar.cli.tile.codex")
+        #expect(MenuBarStatusView.AccessibilityIdentifiers.cliTile(.copilot) == "menubar.cli.tile.copilot")
+    }
 }
 #endif

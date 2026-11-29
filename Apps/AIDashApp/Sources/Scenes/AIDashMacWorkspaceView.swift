@@ -1813,19 +1813,7 @@ public struct AIDashMacWorkspaceView: View {
     }
 
     private func badgeCount(for section: DashboardWorkspaceSection) -> Int {
-        switch section {
-        case .overview, .actionItems:
-            return store.pendingActionCount
-        case .goalWorkStream:
-            guard let goals = store.liveEfficiencySummary?.workStatus?.goals else { return 0 }
-            return goals.filter { !$0.isUnassignedBucket && GoalWorkStreamFilter.activeAndBlocked.matches($0) }.count
-        case .scheduledPulse:
-            return store.scheduledJobFrameworkSnapshot.entries.filter(\.isProblem).count
-        case .systemAndCosts:
-            return store.highestQuotaWarningCount
-        case .agentEfficiency, .settings:
-            return 0
-        }
+        store.sidebarBadgeCount(for: section)
     }
 
     @ViewBuilder

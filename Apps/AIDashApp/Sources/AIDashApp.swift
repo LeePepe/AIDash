@@ -45,6 +45,9 @@ struct AIDashApp: App {
         // Install status bar chrome in both GUI and launchd-brokered app modes;
         // skip only in test-host mode.
         self.menuBarController = mode.showsAppChrome && !mode.isPreviewHost ? MenuBarController() : nil
+        if mode.showsAppChrome && !mode.isPreviewHost {
+            AIDashQAIntrospectionService.shared.startIfNeeded()
+        }
 
         // Install/refresh the launchd LaunchAgent so launchd brokers the mach
         // service to THIS build. Only from a real GUI launch — never the agent

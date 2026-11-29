@@ -27,6 +27,35 @@ private enum Copy {
 
 @MainActor
 public struct MenuBarStatusView: View {
+    public enum AccessibilityIdentifiers {
+        public static let root = "menubar.status.root"
+        public static let cpu = "menubar.telemetry.cpu"
+        public static let memory = "menubar.telemetry.memory"
+        public static let storage = "menubar.telemetry.storage"
+        public static let tokenHeader = "menubar.token.header"
+        public static let granularityPicker = "menubar.token.granularityPicker"
+        public static let tokenChart = "menubar.token.chart"
+        public static let cliTilePrefix = "menubar.cli.tile."
+        public static let scheduledJobs = "menubar.scheduledJobs.card"
+        public static let openBriefing = "menubar.footer.openBriefing"
+        public static let settings = "menubar.footer.settings"
+        public static let about = "menubar.footer.about"
+        public static let quit = "menubar.footer.quit"
+
+        public static func cliTile(_ filter: DashboardCLIFilter) -> String {
+            let slug: String = switch filter {
+            case .all: "all"
+            case .claude: "claude"
+            case .codex: "codex"
+            case .copilot: "copilot"
+            case .kimi: "kimi"
+            case .grok: "grok"
+            case .deepseek: "deepseek"
+            }
+            return "\(cliTilePrefix)\(slug)"
+        }
+    }
+
     public let state: MenuBarStatusViewState
     public let onRefresh: () -> Void
     public let onOpenBriefing: () -> Void
@@ -85,6 +114,7 @@ public struct MenuBarStatusView: View {
             .padding(16)
         }
         .frame(width: 360)
+        .accessibilityIdentifier(AccessibilityIdentifiers.root)
     }
 
     private func populatedView(_ snapshot: MenuBarSystemSnapshot) -> some View {
@@ -113,18 +143,21 @@ public struct MenuBarStatusView: View {
             Grid(horizontalSpacing: 8, verticalSpacing: 8) {
                 GridRow {
                     compactGaugeCell(
+                        identifier: AccessibilityIdentifiers.cpu,
                         label: DashboardL10n.tr("menubar.status.cpu", "CPU"),
                         valueText: "\(Int((snapshot.cpu.usage * 100).rounded()))%",
                         fraction: snapshot.cpu.usage,
                         health: snapshot.cpu.usage >= 0.90 ? .critical : (snapshot.cpu.usage >= 0.70 ? .warning : .healthy)
                     )
                     compactGaugeCell(
+                        identifier: AccessibilityIdentifiers.memory,
                         label: DashboardL10n.tr("menubar.status.memory", "Memory"),
                         valueText: Self.compactMemoryShort(used: snapshot.memory.usedBytes, total: snapshot.memory.totalBytes),
                         fraction: snapshot.memory.usageFraction,
                         health: snapshot.memory.pressure == .critical ? .critical : (snapshot.memory.pressure == .warning ? .warning : .healthy)
                     )
                     compactGaugeCell(
+                        identifier: AccessibilityIdentifiers.storage,
                         label: DashboardL10n.tr("menubar.status.storage", "Storage"),
                         valueText: Self.compactStorageAvailable(snapshot.storage.systemVolume.availableBytes),
                         fraction: snapshot.storage.systemVolume.usageFraction,
@@ -135,7 +168,7 @@ public struct MenuBarStatusView: View {
         }
     }
 
-    private func compactGaugeCell(label: String, valueText: String, fraction: Double, health: DashboardSemanticHealth) -> some View {
+    private func compactGaugeCell(identifier: String, label: String, valueText: String, fraction: Double, health: DashboardSemanticHealth) -> some View {
         let tint = DashboardSemanticColorPalette.color(for: health)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
@@ -150,6 +183,7 @@ public struct MenuBarStatusView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(solidCardColor))
         .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(nsColor: .separatorColor), lineWidth: 1) }
+        .accessibilityIdentifier(identifier)
     }
     private func cliTokenAndQuotaSection(
         entries: [CLICostQuotaEntry],
@@ -165,6 +199,7 @@ public struct MenuBarStatusView: View {
                 Text(DashboardL10n.tr("menubar.pulse.cli_cost_quota", "CLI TOKEN & QUOTA MONITOR"))
                     .font(.system(.caption2, design: .rounded, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(AccessibilityIdentifiers.tokenHeader)
                 Spacer(minLength: 4)
                 Text(
                     DashboardL10n.format(
@@ -183,6 +218,7 @@ public struct MenuBarStatusView: View {
                     ForEach(DashboardChartTimeGranularity.allCases) { gran in Text(gran.displayTitle).tag(gran) }
                 }
                 .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                .accessibilityIdentifier(AccessibilityIdentifiers.granularityPicker)
                 .onChange(of: timeGranularity) { _, newValue in
                     if MenuBarDisplayPreferences.shared.defaultChartGranularity != newValue {
                         MenuBarDisplayPreferences.shared.defaultChartGranularity = newValue
@@ -196,6 +232,7 @@ public struct MenuBarStatusView: View {
                     timeGranularity: timeGranularity,
                     pool: pool
                 )
+                .accessibilityIdentifier(AccessibilityIdentifiers.tokenChart)
 
                 Divider()
 
@@ -286,6 +323,7 @@ public struct MenuBarStatusView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(AccessibilityIdentifiers.cliTile(entry.cliFilter))
         .help("\(entry.displayName) · \(entry.authState.statusReasonText ?? "Today \(todayCompact)") · 7d \(periodCompact)")
     }
     private func scheduledJobsSection(snapshot: ScheduledJobFrameworkSnapshot) -> some View {
@@ -299,6 +337,7 @@ public struct MenuBarStatusView: View {
                 onOpenScheduledPulse()
             }
         )
+        .accessibilityIdentifier(AccessibilityIdentifiers.scheduledJobs)
     }
 
     private func pulseExceptionsSection(rows: [ScheduledJobStatus]) -> some View {
@@ -325,6 +364,7 @@ public struct MenuBarStatusView: View {
                 Label(Copy.openBriefing, systemImage: "macwindow").font(.caption.weight(.semibold))
             }
             .buttonStyle(.glassProminent).controlSize(.small).frame(minHeight: 28)
+            .accessibilityIdentifier(AccessibilityIdentifiers.openBriefing)
 
             Spacer(minLength: 4)
 
@@ -334,17 +374,23 @@ public struct MenuBarStatusView: View {
             } label: {
                 Image(systemName: "gearshape").frame(width: 28, height: 28)
             }
-            .buttonStyle(.borderless).accessibilityLabel(DashboardL10n.tr("dashboard.section.settings", "Settings"))
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier(AccessibilityIdentifiers.settings)
+            .accessibilityLabel(DashboardL10n.tr("dashboard.section.settings", "Settings"))
 
             Button { perform(.showAbout) } label: {
                 Image(systemName: "info.circle").frame(width: 28, height: 28)
             }
-            .buttonStyle(.borderless).accessibilityLabel(Copy.about)
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier(AccessibilityIdentifiers.about)
+            .accessibilityLabel(Copy.about)
 
             Button(role: .destructive) { perform(.quit) } label: {
                 Image(systemName: "power").frame(width: 28, height: 28)
             }
-            .buttonStyle(.borderless).accessibilityLabel(Copy.quit)
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier(AccessibilityIdentifiers.quit)
+            .accessibilityLabel(Copy.quit)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Copy.actions)

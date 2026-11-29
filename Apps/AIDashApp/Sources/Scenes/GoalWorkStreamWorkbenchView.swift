@@ -1218,7 +1218,36 @@ public struct GoalWorkStreamWorkbenchView: View {
         .sheet(item: $activeReceipt) { item in
             SessionWorkReceiptSheet(presentation: item)
         }
+        .onAppear(perform: publishQAState)
+        .onChange(of: selectedFilter) { _, _ in publishQAState() }
+        .onChange(of: selectedCohortID) { _, _ in publishQAState() }
+        .onChange(of: expandedGoalIDs) { _, _ in publishQAState() }
+        .onChange(of: expandedRepos) { _, _ in publishQAState() }
+        .onChange(of: isUnassignedExpanded) { _, _ in publishQAState() }
+        .onReceive(NotificationCenter.default.publisher(for: .aidashQASelectGoalFilter)) { notification in
+            guard let raw = notification.userInfo?["filter"] as? String,
+                  let filter = GoalWorkStreamFilter(rawValue: raw) else { return }
+            selectedFilter = filter
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aidashQAExpandGoal)) { notification in
+            guard let goalID = notification.userInfo?["goal_id"] as? String else { return }
+            if expandedGoalIDs.contains(goalID) {
+                expandedGoalIDs.remove(goalID)
+            } else {
+                expandedGoalIDs.insert(goalID)
+            }
+        }
         .accessibilityIdentifier("dashboard.goalWorkStreamCard")
+    }
+
+    private func publishQAState() {
+        AIDashQAIntrospectionService.shared.updateGoalWorkbenchState(
+            selectedFilter: selectedFilter,
+            selectedCohortID: selectedCohortID,
+            expandedGoalIDs: expandedGoalIDs,
+            expandedRepos: expandedRepos,
+            isUnassignedExpanded: isUnassignedExpanded
+        )
     }
 
     private var headerSubtitle: String {
