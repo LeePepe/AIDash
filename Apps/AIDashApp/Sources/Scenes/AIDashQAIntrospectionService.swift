@@ -253,6 +253,10 @@ public final class AIDashQAIntrospectionService {
         )
     }
 
+    public func retrySnapshot() {
+        writeSnapshot()
+    }
+
     public func writeSnapshot() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
