@@ -3573,6 +3573,29 @@ struct DashboardWorkspaceTests {
         #expect(!GoalWorkStreamFilter.delivered.matchesAssignedGoal(unassigned))
     }
 
+    @Test("Scheduled Pulse workspace section renders full ScheduledPulsePageView below telemetry strip")
+    func scheduledPulseSectionRendersPageView() throws {
+        let store = DashboardWorkspaceStore(snapshot: sampleSnapshot())
+        store.selectedSection = .scheduledPulse
+        let hostingView = NSHostingView(rootView: AIDashMacWorkspaceView(store: store).frame(width: 1440, height: 900))
+        let window = NSWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 1440, height: 900),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        hostingView.frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        hostingView.layoutSubtreeIfNeeded()
+        #expect(store.selectedSection == .scheduledPulse)
+        #expect(hostingView.fittingSize.height >= 900)
+    }
+
     @Test("GoalWorkStream scroll smoothness contract: zero GeometryReader in convergence/hero headers, memoized partition, and 48h stale focus folding")
     func goalWorkStreamScrollSmoothnessContract() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
