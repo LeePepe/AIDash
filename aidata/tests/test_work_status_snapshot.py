@@ -781,7 +781,7 @@ def test_focus_bucket_folds_stale_active_and_minor_spin_noise_while_keeping_real
     assert set(repo_groups[0]["goal_ids"]) == {"goal-stale-active", "goal-minor-spin"}
 
 
-def test_generic_role_pseudo_goals_fold_into_unassigned_and_delivered_statuses_normalize():
+def test_generic_role_pseudo_goals_fold_into_unassigned_while_preserving_honest_statuses():
     rows = [
         # 1. Generic role label "TL" -> folded into unassigned-daily
         {
@@ -905,21 +905,21 @@ def test_generic_role_pseudo_goals_fold_into_unassigned_and_delivered_statuses_n
             "source_as_of": "2026-11-29",
             "sample_size": 5,
         },
-        # 3. Recent goal with PR already present & status="active" -> normalized to status="merged", steady_delivered
+        # 3. Recent in-progress goal with open PR -> remains active_or_blocked & preserves status="active"
         {
-            "session_uid": "sw:merged-active",
+            "session_uid": "sw:open-pr-active",
             "source": "copilot_cli",
             "session_id_short": "20000004",
-            "goal_id": "goal-recent-pr-shipped",
+            "goal_id": "goal-recent-open-pr",
             "is_unassigned_bucket": 0,
-            "goal_title": "Recent Goal With Shipped PR",
+            "goal_title": "Recent Goal With Open PR",
             "repo_name": "OwnerOrg/SampleRepo",
             "branch_name": "feat/recent-pr",
             "goal_status": "active",
             "review_round_badge": "R1",
             "role_key": "writer",
             "model_id": "gpt-5.6-luna",
-            "summary_label": "Shipped PR cleanly",
+            "summary_label": "Opened PR and awaiting checks",
             "started_at": "2026-11-29T07:00:00Z",
             "ended_at": "2026-11-29T07:20:00Z",
             "duration_sec": 1200.0,
@@ -946,7 +946,7 @@ def test_generic_role_pseudo_goals_fold_into_unassigned_and_delivered_statuses_n
             "source_as_of": "2026-11-29",
             "sample_size": 5,
         },
-        # 4. Stale goal (>48h inactive) without PR & status="active" -> normalized to status="done", steady_delivered
+        # 4. Stale goal (>48h inactive) without PR & status="active" -> folds to steady_delivered without fabricating "done"
         {
             "session_uid": "sw:stale-no-pr",
             "source": "copilot_cli",
@@ -987,21 +987,21 @@ def test_generic_role_pseudo_goals_fold_into_unassigned_and_delivered_statuses_n
             "source_as_of": "2026-11-29",
             "sample_size": 5,
         },
-        # 5. Recent goal with PR + R3+ collision & status="in_progress" -> post_fix_collision, normalized to status="merged"
+        # 5. Explicitly done goal with PR -> steady_delivered and status="done"
         {
-            "session_uid": "sw:collision-pr",
+            "session_uid": "sw:done-pr",
             "source": "copilot_cli",
             "session_id_short": "20000006",
-            "goal_id": "goal-collision-pr",
+            "goal_id": "goal-done-pr",
             "is_unassigned_bucket": 0,
-            "goal_title": "Collision Goal With PR",
+            "goal_title": "Done Goal With PR",
             "repo_name": "OwnerOrg/SampleRepo",
-            "branch_name": "feat/collision-pr",
-            "goal_status": "in_progress",
-            "review_round_badge": "R3+",
+            "branch_name": "feat/done-pr",
+            "goal_status": "done",
+            "review_round_badge": "R1",
             "role_key": "writer",
             "model_id": "gpt-5.6-luna",
-            "summary_label": "Multi-round review rework",
+            "summary_label": "Merged and closed out",
             "started_at": "2026-11-29T08:00:00Z",
             "ended_at": "2026-11-29T08:30:00Z",
             "duration_sec": 1800.0,
@@ -1011,7 +1011,7 @@ def test_generic_role_pseudo_goals_fold_into_unassigned_and_delivered_statuses_n
             "search_read_calls": 6,
             "code_edit_calls": 4,
             "verify_script_calls": 2,
-            "spin_rework_calls": 4,
+            "spin_rework_calls": 0,
             "files_changed_count": 4,
             "commits_count": 3,
             "pr_number": 551,
@@ -1039,13 +1039,13 @@ def test_generic_role_pseudo_goals_fold_into_unassigned_and_delivered_statuses_n
     assert by_gid["unassigned-daily"]["outputs"]["session_count"] == 3
     assert snap["pulse"]["goals_count"] == 3
 
-    assert by_gid["goal-recent-pr-shipped"]["focus_bucket"] == "steady_delivered"
-    assert by_gid["goal-recent-pr-shipped"]["status"] == "merged"
+    assert by_gid["goal-recent-open-pr"]["focus_bucket"] == "active_or_blocked"
+    assert by_gid["goal-recent-open-pr"]["status"] == "active"
 
     assert by_gid["goal-stale-no-pr"]["focus_bucket"] == "steady_delivered"
-    assert by_gid["goal-stale-no-pr"]["status"] == "done"
+    assert by_gid["goal-stale-no-pr"]["status"] == "active"
 
-    assert by_gid["goal-collision-pr"]["focus_bucket"] == "post_fix_collision"
-    assert by_gid["goal-collision-pr"]["status"] == "merged"
+    assert by_gid["goal-done-pr"]["focus_bucket"] == "steady_delivered"
+    assert by_gid["goal-done-pr"]["status"] == "done"
 
 
