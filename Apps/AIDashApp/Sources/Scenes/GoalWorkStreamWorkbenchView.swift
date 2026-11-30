@@ -26,6 +26,7 @@ public enum GoalWorkStreamFilter: String, CaseIterable, Identifiable, Sendable {
     }
 
     public func matches(_ goal: WorkStatusGoalRow) -> Bool {
+        let normalizedStatus = goal.status.lowercased()
         switch self {
         case .all:
             return true
@@ -38,7 +39,9 @@ public enum GoalWorkStreamFilter: String, CaseIterable, Identifiable, Sendable {
                     || goal.skillsUsed.contains(where: \.emptyLoad)
             )
         case .delivered:
-            return !goal.isUnassignedBucket && !Self.activeAndBlocked.matches(goal)
+            return !goal.isUnassignedBucket
+                && !Self.activeAndBlocked.matches(goal)
+                && (["done", "merged", "completed"].contains(normalizedStatus) || goal.outputs.prNumber != nil)
         }
     }
 

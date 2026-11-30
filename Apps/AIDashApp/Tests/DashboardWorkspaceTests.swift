@@ -3526,17 +3526,27 @@ struct DashboardWorkspaceTests {
 
     @Test("Goal filters keep assigned goals mutually exclusive and isolate unassigned sessions")
     func goalFiltersAreMutuallyExclusive() {
-        let active = WorkStatusGoalRow(
-            goalID: "active",
-            title: "Active goal",
+        let activeWithPR = WorkStatusGoalRow(
+            goalID: "active-open-pr",
+            title: "Active goal with open PR",
             isUnassignedBucket: false,
             status: "active",
             focusBucket: "active_or_blocked",
-            isFocusAnomaly: true
+            isFocusAnomaly: true,
+            outputs: WorkStatusGoalOutputs(prNumber: 354, sessionCount: 1)
         )
         let delivered = WorkStatusGoalRow(
             goalID: "delivered",
             title: "Delivered goal",
+            isUnassignedBucket: false,
+            status: "merged",
+            focusBucket: "steady_delivered",
+            isFocusAnomaly: false,
+            outputs: WorkStatusGoalOutputs(prNumber: 350, sessionCount: 1)
+        )
+        let staleUnfinishedNoPR = WorkStatusGoalRow(
+            goalID: "stale-unfinished",
+            title: "Stale unfinished goal without PR",
             isUnassignedBucket: false,
             status: "active",
             focusBucket: "steady_delivered",
@@ -3550,10 +3560,13 @@ struct DashboardWorkspaceTests {
             focusBucket: "unassigned_daily"
         )
 
-        #expect(GoalWorkStreamFilter.activeAndBlocked.matches(active))
-        #expect(!GoalWorkStreamFilter.delivered.matches(active))
+        #expect(GoalWorkStreamFilter.activeAndBlocked.matches(activeWithPR))
+        #expect(!GoalWorkStreamFilter.delivered.matches(activeWithPR))
         #expect(!GoalWorkStreamFilter.activeAndBlocked.matches(delivered))
         #expect(GoalWorkStreamFilter.delivered.matches(delivered))
+        #expect(!GoalWorkStreamFilter.activeAndBlocked.matches(staleUnfinishedNoPR))
+        #expect(!GoalWorkStreamFilter.delivered.matches(staleUnfinishedNoPR))
+        #expect(GoalWorkStreamFilter.all.matchesAssignedGoal(staleUnfinishedNoPR))
         #expect(GoalWorkStreamFilter.all.matches(unassigned))
         #expect(!GoalWorkStreamFilter.activeAndBlocked.matches(unassigned))
         #expect(!GoalWorkStreamFilter.delivered.matches(unassigned))

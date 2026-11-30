@@ -14992,13 +14992,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%lld disabled tasks have no state output"
+            "value": "%lld tasks have no state output"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%lld 个未启用任务暂无状态产出"
+            "value": "%lld 个任务暂无状态产出"
           }
         }
       }

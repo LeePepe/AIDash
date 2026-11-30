@@ -622,7 +622,7 @@ private struct MenuBarScheduledJobsCard: View {
                 if noStateCount > 0 {
                     Text(DashboardL10n.format(
                         "menubar.scheduled_jobs.no_state_footer",
-                        "%lld 个未启用任务暂无状态产出",
+                        "%lld 个任务暂无状态产出",
                         noStateCount
                     ))
                     .font(.caption2)
