@@ -29,6 +29,18 @@ struct ScheduledPulseTests {
         #expect(fixtureJobs.first { $0.id == .teamsDigest }?.displayName == "Teams 会话草稿")
     }
 
+    @Test("successful jobs older than 48 hours are marked overdue")
+    func staleSuccessfulJobsArePartial() {
+        let state = ScheduledJobState(
+            id: .dailyLearning,
+            lastResult: .succeeded,
+            lastRunAt: Date(timeIntervalSince1970: 0)
+        )
+        let now = Date(timeIntervalSince1970: 48 * 3_600 + 1)
+        #expect(ScheduledJobFrameworkLogic.semanticState(state: state, launchdStatus: nil, now: now) == .partial)
+        #expect(ScheduledJobSemanticState.partial.isProblem)
+    }
+
     @Test("live plists use absolute programs and interpreter ProgramArguments")
     func plistShape() throws {
         let home = URL(fileURLWithPath: "/Users/tester", isDirectory: true)
@@ -445,6 +457,29 @@ struct ScheduledPulseTests {
         #expect(second == .coalesced)
         await gate.open()
         #expect(await first.value == .started)
+    }
+
+    @Test("populated menubar omits no-state rows from the active job list")
+    func populatedMenubarCollapsesNoStateRows() {
+        let snapshot = ScheduledJobFrameworkSnapshot(
+            capturedAt: .now,
+            entries: [
+                ScheduledJobFrameworkEntry(
+                    definition: fixtureJobs[0],
+                    state: nil
+                ),
+                ScheduledJobFrameworkEntry(
+                    definition: fixtureJobs[1],
+                    state: ScheduledJobState(id: fixtureJobs[1].id, lastResult: .succeeded)
+                )
+            ]
+        )
+        #expect(snapshot.entries.filter { $0.semanticState != .noState }.count == 1)
+        #expect(snapshot.entries.filter { $0.semanticState == .noState }.count == 1)
+        _ = MenuBarStatusView(
+            state: .populated(Self.menuSnapshot()),
+            scheduledJobFrameworkSnapshot: snapshot
+        ).body
     }
 
     @Test("populated menubar renders one result row per registered job and routes failures")

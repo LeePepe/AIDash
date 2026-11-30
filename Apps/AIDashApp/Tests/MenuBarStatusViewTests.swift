@@ -18,6 +18,24 @@ struct MenuBarStatusViewTests {
         #expect(gateway.falconUp)
     }
 
+    @Test("menu bar token fallback keeps seven-day usage visible when today is empty")
+    func menuBarTokenFallbackUsesPeriodUsage() {
+        let entry = CLICostQuotaEntry(
+            id: "codex",
+            cliFilter: .codex,
+            displayName: "Codex CLI",
+            modelTag: "Codex",
+            todayCostUSD: 0,
+            periodCostUSD: 0,
+            quotaLimitUSD: 0,
+            activeTokens: 0,
+            cacheTokens: 0,
+            interactionCount: 2,
+            periodTotalTokens: 5_300_000
+        )
+        #expect(MenuBarController.menuBarInputTokens(for: entry) == 5_300_000)
+    }
+
     @Test("view renders with expanded attention items and hardware fields")
     func rendersExpandedState() {
         let snapshot = MenuBarSystemSnapshot(

@@ -456,7 +456,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             }
             return CLITokenUsageItem(
                 cli: cli,
-                inputTokens: entry.activeTokens,
+                inputTokens: Self.menuBarInputTokens(for: entry),
                 outputTokens: 0,
                 cacheTokens: entry.cacheTokens,
                 isAvailable: entry.isAvailable,
@@ -577,6 +577,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             format: localized("menubar.status.token_summary", "Agent tokens %@ active"),
             usage.totalActiveTokens.formatted(.number)
         )
+    }
+
+    internal static func menuBarInputTokens(for entry: CLICostQuotaEntry) -> UInt64 {
+        entry.activeTokens == 0 ? entry.periodTotalTokens : entry.activeTokens
     }
 
     static func cliTokenSummary(cli: AgentCLIKind, usage: CLITokenUsageSnapshot?) -> String {

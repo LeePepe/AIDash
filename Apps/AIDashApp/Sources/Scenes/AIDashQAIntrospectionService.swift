@@ -267,9 +267,10 @@ public final class AIDashQAIntrospectionService {
     }
 
     private func makeGoalWorkbenchState(from workStatus: WorkStatusWorkbenchSnapshot?) -> AIDashQARuntimeState.GoalWorkbench {
-        let goals = workStatus?.goals ?? []
+        let assignedGoals = (workStatus?.goals ?? []).filter { !$0.isUnassignedBucket }
+        let allGoals = workStatus?.goals ?? []
         let filterCounts = Dictionary(uniqueKeysWithValues: GoalWorkStreamFilter.allCases.map { filter in
-            (filter.rawValue, goals.filter(filter.matches).count)
+            (filter.rawValue, assignedGoals.filter(filter.matchesAssignedGoal).count)
         })
         return AIDashQARuntimeState.GoalWorkbench(
             coverageStatus: workStatus?.coverageStatus ?? "missing",
@@ -277,19 +278,17 @@ public final class AIDashQAIntrospectionService {
             windowCST: workStatus?.windowCST ?? "14d",
             selectedFilter: selectedFilter.rawValue,
             selectedCohortID: selectedCohortID,
-            pulseGoalsCount: workStatus?.pulse.goalsCount ?? 0,
+            pulseGoalsCount: assignedGoals.count,
             pulseSessionsCount: workStatus?.pulse.sessionsCount ?? 0,
             firstPassRatePct: workStatus?.trendSummary.firstPassRatePct,
             medianGoalDurationSec: workStatus?.trendSummary.medianGoalDurationSec,
             spinReworkPct: workStatus?.trendSummary.spinReworkPct ?? 0,
-            totalGoalsInArray: goals.count,
-            focusAnomalyCount: goals.filter(\.isFocusAnomaly).count,
-            steadyDeliveredCount: goals.filter {
-                !$0.isUnassignedBucket && !$0.isFocusAnomaly && GoalWorkStreamFilter.delivered.matches($0)
-            }.count,
+            totalGoalsInArray: assignedGoals.count,
+            focusAnomalyCount: assignedGoals.filter(\.isFocusAnomaly).count,
+            steadyDeliveredCount: assignedGoals.filter { !$0.isFocusAnomaly }.count,
             repoGroupsCount: workStatus?.repoDeliveredGroups.count ?? 0,
             skillCohortsCount: workStatus?.skillVersionCohorts.count ?? 0,
-            unassignedSessionsCount: goals.filter(\.isUnassignedBucket).reduce(0) { $0 + $1.sessions.count },
+            unassignedSessionsCount: allGoals.filter(\.isUnassignedBucket).reduce(0) { $0 + $1.sessions.count },
             filterCounts: filterCounts,
             expandedGoalIDs: expandedGoalIDs.sorted(),
             expandedRepos: expandedRepos.sorted(),
@@ -394,40 +393,71 @@ public final class AIDashQAIntrospectionService {
         let store = injectedStore ?? DashboardWorkspaceStore.shared
         let controller = injectedController ?? MenuBarController.shared
         var paths: [String] = []
-        if let controller, render(MenuBarStatusView(state: controller.currentStatusState).frame(width: 360), name: "statusbar", directory: directory) {
-            paths.append(directory.appendingPathComponent("statusbar.png").path)
+        if let controller, render(MenuBarStatusView(state: controller.currentStatusState).frame(width: 360), name: "qa_menubar_panel", directory: directory) {
+            paths.append(directory.appendingPathComponent("qa_menubar_panel.png").path)
         }
         let originalSection = store.selectedSection
-        for section in [DashboardWorkspaceSection.overview, .goalWorkStream, .agentEfficiency, .scheduledPulse] {
+        let sectionScreenshots: [(DashboardWorkspaceSection, String)] = [
+            (.overview, "qa_overview"),
+            (.goalWorkStream, "qa_goal_stream"),
+            (.agentEfficiency, "qa_skills_roi"),
+            (.scheduledPulse, "qa_scheduled_pulse")
+        ]
+        for (section, name) in sectionScreenshots {
             store.selectedSection = section
-            if render(AIDashMacWorkspaceView(store: store).frame(width: 1440, height: 900), name: section.rawValue, directory: directory) {
-                paths.append(directory.appendingPathComponent("\(section.rawValue).png").path)
+            if render(AIDashMacWorkspaceView(store: store).frame(width: 1440, height: 900), name: name, directory: directory) {
+                paths.append(directory.appendingPathComponent("\(name).png").path)
             }
         }
         store.selectedSection = originalSection
         if render(
             GoalWorkStreamWorkbenchView(summary: store.liveEfficiencySummary, isLoading: store.systemState == .loading)
                 .frame(width: 1200, height: 860),
-            name: "goal-workbench",
+            name: "qa_goal_stream_detail",
             directory: directory
         ) {
-            paths.append(directory.appendingPathComponent("goal-workbench.png").path)
+            paths.append(directory.appendingPathComponent("qa_goal_stream_detail.png").path)
         }
         return paths
     }
 
     private func render<V: View>(_ view: V, name: String, directory: URL) -> Bool {
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2.0
-        guard let image = renderer.nsImage,
-              let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let data = bitmap.representation(using: .png, properties: [:]) else { return false }
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.frame = NSRect(origin: .zero, size: NSSize(width: 1, height: 1))
+        let window = NSWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 1, height: 1),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+        let fittingSize = hostingView.fittingSize
+        let size = NSSize(width: max(fittingSize.width, 1), height: max(fittingSize.height, 1))
+        hostingView.frame = NSRect(origin: .zero, size: size)
+        window.setContentSize(size)
+        window.displayIfNeeded()
+        hostingView.layoutSubtreeIfNeeded()
+        guard let bitmap = hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds) else {
+            window.close()
+            return false
+        }
+        hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else {
+            window.close()
+            return false
+        }
         let url = directory.appendingPathComponent("\(name).png")
         do {
             try writeRestrictedFile(data, to: url)
+            window.close()
             return true
         } catch {
+            window.close()
             return false
         }
     }
