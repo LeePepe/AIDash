@@ -606,8 +606,10 @@ private struct MenuBarScheduledJobsCard: View {
             Text(DashboardL10n.tr("menubar.scheduled_jobs.title", "定时任务"))
                 .font(.system(.caption2, design: .rounded, weight: .semibold))
                 .foregroundStyle(.secondary)
+            let activeEntries = snapshot.entries.filter { $0.semanticState != .noState }
+            let noStateCount = snapshot.entries.count - activeEntries.count
             VStack(alignment: .leading, spacing: 2) {
-                ForEach(snapshot.entries) { entry in
+                ForEach(activeEntries) { entry in
                     if entry.isProblem || !entry.actions.isEmpty {
                         Button { onOpenProblem(entry) } label: {
                             row(entry)
@@ -616,6 +618,17 @@ private struct MenuBarScheduledJobsCard: View {
                     } else {
                         row(entry)
                     }
+                }
+                if noStateCount > 0 {
+                    Text(DashboardL10n.format(
+                        "menubar.scheduled_jobs.no_state_footer",
+                        "%lld 个未启用任务暂无状态产出",
+                        noStateCount
+                    ))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.top, 3)
                 }
             }
             .padding(8)

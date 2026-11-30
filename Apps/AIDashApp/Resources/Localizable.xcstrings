@@ -5881,6 +5881,40 @@
         }
       }
     },
+        "dashboard.scheduled_pulse.semantic.overdue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overdue"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逾期未更新"
+          }
+        }
+      }
+    },
+    "dashboard.scheduled_pulse.semantic.retry_hint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
     "dashboard.scheduled_pulse.source.aidash": {
       "comment": "Scheduled Pulse UI copy.",
       "extractionState": "manual",
@@ -14947,6 +14981,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "退出 AIDash"
+          }
+        }
+      }
+    },
+    "menubar.scheduled_jobs.no_state_footer": {
+      "comment": "Compact summary for scheduled jobs without a state output.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld disabled tasks have no state output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个未启用任务暂无状态产出"
           }
         }
       }

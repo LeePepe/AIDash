@@ -3524,6 +3524,42 @@ struct DashboardWorkspaceTests {
         #expect(DashboardSemanticColorPalette.color(for: .critical) == Theme.system.danger)
     }
 
+    @Test("Goal filters keep assigned goals mutually exclusive and isolate unassigned sessions")
+    func goalFiltersAreMutuallyExclusive() {
+        let active = WorkStatusGoalRow(
+            goalID: "active",
+            title: "Active goal",
+            isUnassignedBucket: false,
+            status: "active",
+            focusBucket: "active_or_blocked",
+            isFocusAnomaly: true
+        )
+        let delivered = WorkStatusGoalRow(
+            goalID: "delivered",
+            title: "Delivered goal",
+            isUnassignedBucket: false,
+            status: "active",
+            focusBucket: "steady_delivered",
+            isFocusAnomaly: false
+        )
+        let unassigned = WorkStatusGoalRow(
+            goalID: "unassigned",
+            title: "Daily sessions",
+            isUnassignedBucket: true,
+            status: "daily",
+            focusBucket: "unassigned_daily"
+        )
+
+        #expect(GoalWorkStreamFilter.activeAndBlocked.matches(active))
+        #expect(!GoalWorkStreamFilter.delivered.matches(active))
+        #expect(!GoalWorkStreamFilter.activeAndBlocked.matches(delivered))
+        #expect(GoalWorkStreamFilter.delivered.matches(delivered))
+        #expect(GoalWorkStreamFilter.all.matches(unassigned))
+        #expect(!GoalWorkStreamFilter.activeAndBlocked.matches(unassigned))
+        #expect(!GoalWorkStreamFilter.delivered.matches(unassigned))
+        #expect(!GoalWorkStreamFilter.delivered.matchesAssignedGoal(unassigned))
+    }
+
     @Test("GoalWorkStream scroll smoothness contract: zero GeometryReader in convergence/hero headers, memoized partition, and 48h stale focus folding")
     func goalWorkStreamScrollSmoothnessContract() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)

@@ -58,12 +58,21 @@ public enum ScheduledJobSemanticState: String, Sendable, Equatable, CaseIterable
         }
     }
 
+    public var recoverySuggestion: String? {
+        switch self {
+        case .partial, .failed:
+            return DashboardL10n.tr("dashboard.scheduled_pulse.semantic.retry_hint", "Retry")
+        case .healthy, .running, .coalesced, .noState:
+            return nil
+        }
+    }
+
     public func displayText(exitCode: Int32? = nil) -> String {
         switch self {
         case .healthy: return DashboardL10n.tr("dashboard.scheduled_pulse.semantic.healthy", "正常")
         case .running: return DashboardL10n.tr("dashboard.scheduled_pulse.semantic.running", "运行中")
         case .partial:
-            return exitCode.map { DashboardL10n.format("dashboard.scheduled_pulse.semantic.partial", "已产出 · exit %lld", $0) } ?? DashboardL10n.tr("dashboard.scheduled_pulse.semantic.partial_unknown", "已产出 · exit warning")
+            return exitCode.map { DashboardL10n.format("dashboard.scheduled_pulse.semantic.partial", "已产出 · exit %lld", $0) } ?? DashboardL10n.tr("dashboard.scheduled_pulse.semantic.overdue", "逾期未更新")
         case .coalesced: return DashboardL10n.tr("dashboard.scheduled_pulse.semantic.coalesced", "已合并跳过")
         case .failed: return DashboardL10n.tr("dashboard.scheduled_pulse.semantic.failed", "失败")
         case .noState: return DashboardL10n.tr("dashboard.scheduled_pulse.semantic.no_state", "尚无状态产出")
@@ -424,7 +433,8 @@ public enum ScheduledJobTimeFormatting {
 public enum ScheduledJobFrameworkLogic {
     public static func semanticState(
         state: ScheduledJobState?,
-        launchdStatus: ScheduledJobStatus?
+        launchdStatus: ScheduledJobStatus?,
+        now: Date = .now
     ) -> ScheduledJobSemanticState {
         let stages = state?.stages ?? []
         if state?.lastResult == .running || stages.contains(where: { $0.semanticState == .running }) { return .running }
@@ -435,6 +445,9 @@ public enum ScheduledJobFrameworkLogic {
         }
         if state?.lastResult == .succeeded {
             if let launchdStatus, let code = launchdStatus.lastExitCode, code != 0 { return .partial }
+            if let lastRunAt = state?.lastRunAt, now.timeIntervalSince(lastRunAt) > 48 * 3_600 {
+                return .partial
+            }
             if state?.id == .aidataDigest {
                 guard stages.count == 5, stages.allSatisfy(\.isSuccess) else { return .noState }
             } else if !stages.isEmpty {

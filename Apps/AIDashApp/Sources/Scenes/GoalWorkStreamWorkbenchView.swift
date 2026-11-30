@@ -26,21 +26,25 @@ public enum GoalWorkStreamFilter: String, CaseIterable, Identifiable, Sendable {
     }
 
     public func matches(_ goal: WorkStatusGoalRow) -> Bool {
-        let normalizedStatus = goal.status.lowercased()
         switch self {
         case .all:
             return true
         case .activeAndBlocked:
-            if goal.isUnassignedBucket { return false }
-            return ["active", "in_progress", "in_review", "blocked", "planning", "accepting", "ready"].contains(normalizedStatus)
-                || (goal.outputs.prNumber == nil && !["done", "merged", "completed", "cancelled", "canceled"].contains(normalizedStatus))
+            return !goal.isUnassignedBucket && goal.focusBucket == "active_or_blocked"
         case .needsOptimization:
-            return goal.aiSignals.contains { $0.severity == "warning" || $0.severity == "info" }
-                || goal.actionSplit.spinReworkCalls > 0
-                || goal.skillsUsed.contains(where: \.emptyLoad)
+            return !goal.isUnassignedBucket && (
+                goal.aiSignals.contains { $0.severity == "warning" || $0.severity == "info" }
+                    || goal.actionSplit.spinReworkCalls > 0
+                    || goal.skillsUsed.contains(where: \.emptyLoad)
+            )
         case .delivered:
-            return ["done", "merged", "completed"].contains(normalizedStatus) || goal.outputs.prNumber != nil
+            return !goal.isUnassignedBucket && !Self.activeAndBlocked.matches(goal)
         }
+    }
+
+    public func matchesAssignedGoal(_ goal: WorkStatusGoalRow) -> Bool {
+        guard !goal.isUnassignedBucket else { return false }
+        return matches(goal)
     }
 }
 
@@ -2146,7 +2150,9 @@ private struct GoalWorkStreamExpandableRow: View, Equatable {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(.tail)
+                .layoutPriority(2)
+                .frame(minWidth: 140, alignment: .leading)
             if let repo = shortRepoName(goal.repo) {
                 capsuleTag(repo, fg: theme.text(.meta), bg: theme.neutrals.inner)
             }
