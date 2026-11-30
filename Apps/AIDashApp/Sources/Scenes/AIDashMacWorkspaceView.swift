@@ -1848,6 +1848,7 @@ public struct AIDashMacWorkspaceView: View {
             )
         case .scheduledPulse:
             SystemTelemetryStripView(snapshot: snapshot)
+            ScheduledPulsePageView(store: store)
         case .agentEfficiency:
             SkillsRoiDiagnosticsCardView(summary: store.liveEfficiencySummary)
         case .actionItems:
