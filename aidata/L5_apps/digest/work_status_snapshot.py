@@ -99,9 +99,37 @@ _ACTIVE_STATUSES: frozenset[str] = frozenset(
     {"active", "in_progress", "in_review", "blocked", "planning", "accepting", "ready"}
 )
 _DONE_STATUSES: frozenset[str] = frozenset({"done", "merged", "completed"})
+_GENERIC_PSEUDO_GOAL_IDS: frozenset[str] = frozenset(
+    {
+        "tl",
+        "steering",
+        "writer",
+        "reviewer",
+        "explorer",
+        "designer",
+        "m1",
+        "m2",
+        "m3",
+        "default",
+        "main",
+        "work",
+        "unknown",
+        "none",
+        "null",
+        "session",
+        "chat",
+        "team",
+        "for",
+    }
+)
 _ACTIVE_STALE_WINDOW_SEC: float = 48.0 * 3600.0
 _SEVERE_SPIN_MIN_CALLS: int = 3
 _SEVERE_SPIN_MIN_PCT: float = 15.0
+
+
+def _is_generic_role_pseudo_goal(raw_gid: str) -> bool:
+    cleaned = raw_gid.strip().rstrip(".")
+    return len(cleaned) <= 2 or cleaned.lower() in _GENERIC_PSEUDO_GOAL_IDS
 
 _VERSION_TOKEN_RE = re.compile(
     r"(?:^\d+\.\d+\.\d+\+)?(?P<ver>v(?P<num>\d+))(?:@(?P<sha>[0-9a-fA-F]{4,40}))?$"
@@ -460,6 +488,7 @@ def _classify_goal_focus_bucket(
     *,
     is_unassigned: bool,
     status: str,
+    pr_number: int | None = None,
     latest_activity_at: str | None = None,
     reference_dt: datetime | None = None,
     review_round_badge: str | None,
@@ -477,7 +506,11 @@ def _classify_goal_focus_bucket(
     is_active_like = norm_status in _ACTIVE_STATUSES or norm_status not in (
         _DONE_STATUSES | {"cancelled", "canceled", "daily"}
     )
-    if is_active_like and _is_within_active_horizon(latest_activity_at, reference_dt):
+    if (
+        is_active_like
+        and pr_number is None
+        and _is_within_active_horizon(latest_activity_at, reference_dt)
+    ):
         return "active_or_blocked", True
     if has_post_fix_recurrence or _is_severe_rework_collision(
         review_round_badge=review_round_badge,
@@ -675,9 +708,11 @@ def _resolve_skill_watermarks_and_cohorts(
         g_watermarks.sort(key=lambda w: (state_priority.get(w["watermark_state"], 9), w["skill"]))
         g["skill_watermarks"] = g_watermarks
 
+        g_pr_number = (g.get("outputs") or {}).get("pr_number")
         fbucket, is_focus = _classify_goal_focus_bucket(
             is_unassigned=False,
             status=str(g.get("status") or "active"),
+            pr_number=g_pr_number,
             latest_activity_at=g.get("latest_activity_at"),
             reference_dt=reference_dt,
             review_round_badge=g.get("review_round_badge"),
@@ -688,6 +723,17 @@ def _resolve_skill_watermarks_and_cohorts(
         )
         g["focus_bucket"] = fbucket
         g["is_focus_anomaly"] = is_focus
+        cur_status = str(g.get("status") or "").strip().lower()
+        if fbucket == "steady_delivered" and cur_status not in _DONE_STATUSES:
+            g["status"] = "merged" if g_pr_number is not None else "done"
+        elif (
+            fbucket == "post_fix_collision"
+            and g_pr_number is not None
+            and cur_status in {"active", "in_progress", "in_review", "ready", "planning", "accepting"}
+        ):
+            g["status"] = "merged"
+        elif g_pr_number is not None and cur_status != "blocked" and cur_status not in _DONE_STATUSES:
+            g["status"] = "merged"
 
     # Summarize skill_version_cohorts
     def _cohort_metrics(goal_list: Sequence[Mapping[str, Any]]) -> tuple[int, float | None, float, float | None]:
@@ -1044,7 +1090,12 @@ def build_work_status_snapshot(
             w_end_candidates.append(str(row["window_end"]))
 
         raw_gid = str(row.get("goal_id") or "").strip()
-        is_unassigned = bool(row.get("is_unassigned_bucket")) or not raw_gid or raw_gid == UNASSIGNED_GOAL_ID
+        is_unassigned = (
+            bool(row.get("is_unassigned_bucket"))
+            or not raw_gid
+            or raw_gid == UNASSIGNED_GOAL_ID
+            or _is_generic_role_pseudo_goal(raw_gid)
+        )
         gid = UNASSIGNED_GOAL_ID if is_unassigned else raw_gid
         title = (
             UNASSIGNED_GOAL_TITLE
