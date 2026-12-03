@@ -534,6 +534,110 @@ def test_digest_runner_snapshot_failures_mark_stage3_warning_and_fail_overall_st
         assert state["stages"][2]["status"] == "warning"
 
 
+def test_digest_runner_stage3_calls_compute_skill_roi_directly_bypassing_15kb_cli_cap(tmp_path):
+    fixture = json.loads((Path(__file__).parent / "fixtures" / "skills_roi_report.json").read_text())
+    large_report = dict(fixture)
+    large_report["low_roi_proposals"] = [
+        {"id": "prop-direct-1", "title": "Optimize skill", "detail": "x" * 18000}
+    ]
+
+    proc, _, _, job_dir = _run_isolated_digest_chain(tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    engine = tmp_path / "aidata" / "retro.py"
+    engine.write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        f"LARGE_REPORT = {json.dumps(large_report)!r}\n"
+        "DEFAULT_PROPOSALS_PATH = Path(os.environ['AIDASH_JOB_OUTPUT_DIR']) / 'proposals.jsonl'\n"
+        "def compute_skill_roi(warehouse_db=None, mirror_icloud_roi=False, **kwargs):\n"
+        "    return json.loads(LARGE_REPORT)\n"
+        "def _queue_recommendations(cands, path):\n"
+        "    return list(cands)\n"
+        "if __name__ == '__main__':\n"
+        "    if sys.argv[1] == 'skill-roi':\n"
+        "        print(json.dumps({'summary': True, 'ok': True, 'window_days': 30, 'low_roi_proposals': []}))\n"
+        "        raise SystemExit(0)\n"
+        "    raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "AIDATA_HOME": str(tmp_path / "aidata"),
+        "AIDASH_JOB_STATE_FILE": str(job_dir / "state.json"),
+        "AIDASH_JOB_OUTPUT_DIR": str(job_dir),
+        "AIDASH_ICLOUD_SYNC_DIR": str(tmp_path / "icloud"),
+        "RETRO_ENGINE": str(engine),
+        "AGENT_RETRO_SCRIPT": str(tmp_path / "aidata" / "agent_retro_fixture.py"),
+        "DIGEST_VAULT_SCRIPT": str(tmp_path / "aidata" / "vault.py"),
+        "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
+        "PYTHONPATH": os.pathsep.join([str(tmp_path / "aidata"), str(RUNNER.parent.parent)]),
+    }
+    proc2 = subprocess.run(["bash", str(RUNNER)], env=env, capture_output=True, text=True, timeout=30, check=False)
+    assert proc2.returncode == 0, proc2.stdout + proc2.stderr
+    snapshot = json.loads((job_dir / "skills-roi.json").read_text(encoding="utf-8"))
+    state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+    assert snapshot["coverage_status"] == "healthy"
+    assert "summary" not in snapshot["diagnostics"]
+    assert snapshot["diagnostics"]["proposals_written"] == 1
+    assert snapshot["diagnostics"]["proposals_skipped"] == 0
+    assert state["stages"][2]["status"] == "ok"
+
+
+def test_digest_runner_sync_job_artifacts_falls_back_to_cat_and_tolerates_unwritable_icloud(tmp_path):
+    proc, _, _, job_dir = _run_isolated_digest_chain(tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    # 1) Simulate mktemp failing inside target_dir while existing files remain writable via cat > target
+    cloud_job_dir = tmp_path / "icloud" / "jobs" / "aidata-digest"
+    assert (cloud_job_dir / "state.json").is_file()
+    fake_mktemp = tmp_path / "bin" / "mktemp"
+    fake_mktemp.write_text(
+        '#!/bin/bash\n'
+        'if [[ "$1" == *"/icloud/jobs/aidata-digest/"* ]]; then exit 1; fi\n'
+        'exec /usr/bin/mktemp "$@"\n',
+        encoding="utf-8",
+    )
+    fake_mktemp.chmod(0o755)
+
+    (job_dir / "state.json").write_text(
+        json.dumps({"jobID": "aidata-digest", "schedulerField": "updated-via-cat"}),
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "AIDATA_HOME": str(tmp_path / "aidata"),
+        "AIDASH_JOB_STATE_FILE": str(job_dir / "state.json"),
+        "AIDASH_JOB_OUTPUT_DIR": str(job_dir),
+        "AIDASH_ICLOUD_SYNC_DIR": str(tmp_path / "icloud"),
+        "RETRO_ENGINE": str(tmp_path / "aidata" / "retro.py"),
+        "DIGEST_VAULT_SCRIPT": str(tmp_path / "aidata" / "vault.py"),
+        "FIXTURE_REPORT": str(tmp_path / "aidata" / "producer-report.json"),
+        "FIXTURE_PRODUCER_EXIT": "0",
+        "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
+        "PYTHONPATH": os.pathsep.join([str(tmp_path / "aidata"), str(RUNNER.parent.parent)]),
+    }
+    proc_cat = subprocess.run(["bash", str(RUNNER)], env=env, capture_output=True, text=True, timeout=30, check=False)
+    assert proc_cat.returncode == 0, proc_cat.stdout + proc_cat.stderr
+    assert "! iCloud job artifact mirror warning" not in proc_cat.stdout
+    synced_state = json.loads((cloud_job_dir / "state.json").read_text(encoding="utf-8"))
+    assert synced_state["schedulerField"] == "updated-via-cat"
+
+    # 2) Simulate completely unwritable iCloud directory (e.g. macOS TCC Operation not permitted)
+    locked_icloud = tmp_path / "locked_icloud"
+    locked_icloud.mkdir()
+    locked_icloud.chmod(0o500)
+    try:
+        env["AIDASH_ICLOUD_SYNC_DIR"] = str(locked_icloud / "AIDashSync")
+        proc_tcc = subprocess.run(["bash", str(RUNNER)], env=env, capture_output=True, text=True, timeout=30, check=False)
+        assert proc_tcc.returncode == 0, proc_tcc.stdout + proc_tcc.stderr
+        assert "! iCloud job artifact mirror warning" in proc_tcc.stdout
+    finally:
+        locked_icloud.chmod(0o755)
+
+
 def test_export_work_teams_digest_script_redacts_and_writes_jsonl(tmp_path: Path) -> None:
     import json
     import subprocess

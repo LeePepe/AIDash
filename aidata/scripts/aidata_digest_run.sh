@@ -48,22 +48,28 @@ sync_job_artifacts() {
     return 0
   fi
   local target_dir="$sync_root/jobs/$job_id"
-  run_bounded mkdir -p "$target_dir" || return 1
-  local name source tmp
+  if ! run_bounded mkdir -p "$target_dir" 2>/dev/null; then
+    return 1
+  fi
+  local name source tmp sync_rc=0
   for name in state.json actions.jsonl skills-roi.json agent-efficiency.json work-status.json; do
     source="$job_output_dir/$name"
     [ "$name" = "state.json" ] && source="$state_file"
     [ -f "$source" ] || continue
-    tmp="$(run_bounded mktemp "$target_dir/.${name}.XXXXXX")" || return 1
-    if ! run_bounded cp "$source" "$tmp"; then
-      run_bounded rm -f "$tmp" >/dev/null 2>&1 || true
-      return 1
+    tmp=""
+    if tmp="$(run_bounded mktemp "$target_dir/.${name}.XXXXXX" 2>/dev/null)" \
+      && run_bounded cp "$source" "$tmp" 2>/dev/null \
+      && run_bounded mv -f "$tmp" "$target_dir/$name" 2>/dev/null; then
+      continue
     fi
-    if ! run_bounded mv -f "$tmp" "$target_dir/$name"; then
+    if [ -n "$tmp" ]; then
       run_bounded rm -f "$tmp" >/dev/null 2>&1 || true
-      return 1
+    fi
+    if ! run_bounded sh -c 'cat "$1" > "$2"' _ "$source" "$target_dir/$name" 2>/dev/null; then
+      sync_rc=1
     fi
   done
+  return "$sync_rc"
 }
 
 echo "[aidata-digest] $(date) — chain start (report_date=$TODAY)"
@@ -249,7 +255,33 @@ if [ -f "$RETRO_ENGINE" ]; then
     || echo "[aidata-digest]   ! agent-efficiency auto-propose warning"
   ROI_RC=0
   run_stage3_step env AIDASH_DISABLE_ICLOUD_MIRROR=1 AIDASH_ICLOUD_SYNC_DIR="$ICLOUD_STAGING_DIR" \
-    python3 "$RETRO_ENGINE" skill-roi --warehouse-db "$AIDATA_HOME/L3_merge/warehouse.db" --auto-propose --no-icloud-mirror >"$ROI_REPORT" \
+    python3 -c '
+import importlib.util, json, subprocess, sys
+from pathlib import Path
+
+engine_path, wh_db, out_path = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+src_text = engine_path.read_text(encoding="utf-8", errors="ignore")
+if "def compute_skill_roi" in src_text:
+    spec = importlib.util.spec_from_file_location("retro_story_engine_stage3", engine_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rep = mod.compute_skill_roi(warehouse_db=wh_db, mirror_icloud_roi=False)
+    if hasattr(mod, "_queue_recommendations") and hasattr(mod, "DEFAULT_PROPOSALS_PATH"):
+        cands = rep.get("low_roi_proposals", [])
+        queued = mod._queue_recommendations(cands, mod.DEFAULT_PROPOSALS_PATH)
+        rep.update(auto_proposed=queued, proposals_written=len(queued), proposals_skipped=len(cands) - len(queued))
+    out_path.write_text(json.dumps(rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+else:
+    proc = subprocess.run(
+        [sys.executable, str(engine_path), "skill-roi", "--warehouse-db", str(wh_db), "--auto-propose", "--no-icloud-mirror"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.stdout:
+        out_path.write_text(proc.stdout, encoding="utf-8")
+    raise SystemExit(proc.returncode)
+' "$RETRO_ENGINE" "$AIDATA_HOME/L3_merge/warehouse.db" "$ROI_REPORT" \
     || { ROI_RC=$?; echo "[aidata-digest]   ! skill-roi auto-propose warning (rc=$ROI_RC)"; }
   [ -s "$ROI_REPORT" ] || STAGE3_RC=1
   run_stage3_step env AIDASH_DISABLE_ICLOUD_MIRROR=1 AIDASH_ICLOUD_SYNC_DIR="$ICLOUD_STAGING_DIR" \
