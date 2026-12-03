@@ -45,6 +45,8 @@ def _run_isolated_digest_chain(
     report=None,
     producer_exit_code=0,
     agent_retro_present=False,
+    advisory_exit_code=0,
+    fail_query=None,
 ):
     home, root, bin_dir = tmp_path / "home", tmp_path / "aidata", tmp_path / "bin"
     home.mkdir()
@@ -65,7 +67,10 @@ def _run_isolated_digest_chain(
         '    fh.write(json.dumps({"step": "cli", "argv": sys.argv[1:]}) + "\\n")\n'
     )
     (root / "serve.py").write_text(
+        'import os\n'
         'def run_query(name, params=None):\n'
+        '    if os.environ.get("FIXTURE_FAIL_QUERY") == name:\n'
+        '        raise RuntimeError(f"simulated query failure: {name}")\n'
         '    if name == "skills/daily":\n'
         '        return ([("2026-11-11", "claude_attribution", "team-lead", 2, 1), '
         '("2026-11-11", "claude_skill_tool", "team-lead", 2, 1)], '
@@ -120,6 +125,8 @@ def _run_isolated_digest_chain(
             'if sys.argv[1] == "skill-roi":\n'
             '    print(Path(os.environ["FIXTURE_REPORT"]).read_text())\n'
             '    raise SystemExit(int(os.environ["FIXTURE_PRODUCER_EXIT"]))\n'
+            'if sys.argv[1] in {"agent-efficiency", "discover"}:\n'
+            '    raise SystemExit(int(os.environ.get("FIXTURE_ADVISORY_EXIT", "0")))\n'
         )
     vault = root / "vault.py"
     vault.write_text(
@@ -137,6 +144,8 @@ def _run_isolated_digest_chain(
         "AIDASH_ICLOUD_SYNC_DIR": str(tmp_path / "icloud"),
         "RETRO_ENGINE": str(engine), "AGENT_RETRO_SCRIPT": str(ar_script), "DIGEST_VAULT_SCRIPT": str(vault),
         "FIXTURE_REPORT": str(report_file), "FIXTURE_PRODUCER_EXIT": str(producer_exit_code),
+        "FIXTURE_ADVISORY_EXIT": str(advisory_exit_code),
+        "FIXTURE_FAIL_QUERY": str(fail_query or ""),
         "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
         "PYTHONPATH": os.pathsep.join(py_paths),
     }
@@ -213,6 +222,59 @@ def test_digest_runner_wires_agent_retro_collect_horizon_and_merge_before_snapsh
     )
     assert ar_collect_idx < ar_horizon_idx < adapter_idx < sw_adapter_idx < post_sw_merge_idx < digest_idx
     assert steps[adapter_idx]["observations"] == 2
+
+
+def test_digest_runner_optional_telemetry_timeout_skips_without_failing_overall_state(tmp_path):
+    proc, _, state, job_dir = _run_isolated_digest_chain(tmp_path)
+    # Re-run with gtt_ledger, gtt_receipt, and bot_tl failing in cli.py collect while required sources succeed.
+    cli_py = tmp_path / "aidata" / "cli.py"
+    cli_py.write_text(
+        'import json, os, sys\nfrom pathlib import Path\n'
+        'log = Path(os.environ["AIDASH_JOB_OUTPUT_DIR"]) / "stage-order.jsonl"\n'
+        'with log.open("a", encoding="utf-8") as fh:\n'
+        '    fh.write(json.dumps({"step": "cli", "argv": sys.argv[1:]}) + "\\n")\n'
+        'if sys.argv[1:3] == ["collect", "--source"] and sys.argv[3] in {"gtt_ledger", "gtt_receipt", "bot_tl"}:\n'
+        '    raise SystemExit(124)\n',
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "AIDATA_HOME": str(tmp_path / "aidata"),
+        "AIDASH_JOB_STATE_FILE": str(job_dir / "state.json"),
+        "AIDASH_JOB_OUTPUT_DIR": str(job_dir),
+        "AIDASH_DISABLE_ICLOUD_MIRROR": "1",
+        "RETRO_ENGINE": str(tmp_path / "aidata" / "retro.py"),
+        "DIGEST_VAULT_SCRIPT": str(tmp_path / "aidata" / "vault.py"),
+        "FIXTURE_REPORT": str(tmp_path / "aidata" / "producer-report.json"),
+        "FIXTURE_PRODUCER_EXIT": "0",
+        "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
+        "PYTHONPATH": str(RUNNER.parent.parent),
+    }
+    proc = subprocess.run(["bash", str(RUNNER)], env=env, capture_output=True, text=True, timeout=30, check=False)
+    state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert state["status"] == "idle"
+    assert state["lastResult"] == "success"
+    assert state["lastExitCode"] == 0
+    assert state["stages"][0]["id"] == "collect"
+    assert state["stages"][0]["status"] == "ok"
+    assert state["stages"][0]["detail"] == "33 源成功 · 3 可选跳过"
+
+    # Required-source failure must still mark collect as warning/降级 and overall state as failed.
+    cli_py.write_text(
+        'import sys\n'
+        'if sys.argv[1:3] == ["collect", "--source"] and sys.argv[3] == "raven":\n'
+        '    raise SystemExit(1)\n',
+        encoding="utf-8",
+    )
+    proc_req = subprocess.run(["bash", str(RUNNER)], env=env, capture_output=True, text=True, timeout=30, check=False)
+    state_req = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+    assert proc_req.returncode == 1
+    assert state_req["status"] == "failed"
+    assert state_req["lastResult"] == "failure"
+    assert state_req["stages"][0]["status"] == "warning"
+    assert "1 降级" in state_req["stages"][0]["detail"]
 
 
 def _run_job_wrapper(
@@ -439,6 +501,37 @@ def test_digest_runner_missing_or_partial_producer_is_not_healthy(tmp_path):
         assert snapshot["skills_daily"] == []
         assert state["stages"][2]["status"] == "warning"
         assert state["lastExitCode"] != 0
+
+
+def test_digest_runner_advisory_retro_warnings_do_not_fail_healthy_snapshots(tmp_path):
+    proc, snapshot, state, _ = _run_isolated_digest_chain(tmp_path, advisory_exit_code=2)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "! agent-efficiency auto-propose warning" in proc.stdout
+    assert "! retro discover warning" in proc.stdout
+    assert snapshot["coverage_status"] == "healthy"
+    assert state["status"] == "idle"
+    assert state["lastResult"] == "success"
+    assert state["lastExitCode"] == 0
+    assert state["stages"][2]["id"] == "retro_roi"
+    assert state["stages"][2]["status"] == "ok"
+
+
+def test_digest_runner_snapshot_failures_mark_stage3_warning_and_fail_overall_state(tmp_path):
+    for slug, failing_query, warning_text in (
+        ("agent_eff", "retro/agent_role_efficiency", "! agent-efficiency snapshot warning"),
+        ("work_status", "retro/goal_session_work_stream", "! work-status snapshot warning"),
+    ):
+        sub_dir = tmp_path / slug
+        sub_dir.mkdir()
+        proc, snapshot, state, _ = _run_isolated_digest_chain(sub_dir, fail_query=failing_query)
+        assert proc.returncode == 1
+        assert warning_text in proc.stdout
+        assert snapshot["coverage_status"] == "healthy"
+        assert state["status"] == "failed"
+        assert state["lastResult"] == "failure"
+        assert state["lastExitCode"] == 1
+        assert state["stages"][2]["id"] == "retro_roi"
+        assert state["stages"][2]["status"] == "warning"
 
 
 def test_export_work_teams_digest_script_redacts_and_writes_jsonl(tmp_path: Path) -> None:

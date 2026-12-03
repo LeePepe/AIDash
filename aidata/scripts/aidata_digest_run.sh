@@ -78,7 +78,16 @@ echo "[aidata-digest] $(date) — chain start (report_date=$TODAY)"
 STAGE1_START="$(date +%s)"
 COLLECT_OK=0
 COLLECT_FAIL=0
+COLLECT_SKIP=0
 PER_SOURCE_TIMEOUT="${PER_SOURCE_TIMEOUT:-300}"
+OPTIONAL_TELEMETRY_TIMEOUT="${OPTIONAL_TELEMETRY_TIMEOUT:-45}"
+OPTIONAL_TELEMETRY_SOURCES="gtt_ledger gtt_receipt bot_tl"
+is_optional_telemetry_source() {
+  case " $OPTIONAL_TELEMETRY_SOURCES " in
+    *" $1 "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 # Order matters: the GitHub sources (github_repo radar, github_pr) are fast `gh
 # api` calls but were previously LAST, so on a slow night the per-source budget
 # accumulated and they got starved (Mac asleep / earlier source hung) — leaving
@@ -94,10 +103,17 @@ PER_SOURCE_TIMEOUT="${PER_SOURCE_TIMEOUT:-300}"
 # per-source budget can't starve the reliable snapshot sources.
 SOURCES="raven claude_jsonl claude_prompts codex_prompts kimi_prompts multica_issue linear_issue multica_run multica_comment claude_job github_repo github_pr pr_cache ado_pr state_db icloud_token_sync hermes_tools copilot_cli hermes_messages memory_claude memory_hermes_db memory_hermes_md news aidash_events local_git browser_history gecko gtt_ledger gtt_receipt bot_tl workspace_hygiene github_ci github_ruleset release_tf mail_inbox work_teams_bridge"
 for src in $SOURCES; do
-  echo "[aidata-digest]   collect $src (budget ${PER_SOURCE_TIMEOUT}s)"
+  SRC_BUDGET="$PER_SOURCE_TIMEOUT"
+  if is_optional_telemetry_source "$src"; then
+    SRC_BUDGET="$OPTIONAL_TELEMETRY_TIMEOUT"
+  fi
+  echo "[aidata-digest]   collect $src (budget ${SRC_BUDGET}s)"
   if [ -n "$_TIMEOUT_BIN" ]; then
-    if "$_TIMEOUT_BIN" "$PER_SOURCE_TIMEOUT" python3 cli.py collect --source "$src"; then
+    if "$_TIMEOUT_BIN" "$SRC_BUDGET" python3 cli.py collect --source "$src"; then
       COLLECT_OK=$((COLLECT_OK + 1))
+    elif is_optional_telemetry_source "$src"; then
+      COLLECT_SKIP=$((COLLECT_SKIP + 1))
+      echo "[aidata-digest]   ! $src optional telemetry timed out/skipped — using prior data"
     else
       COLLECT_FAIL=$((COLLECT_FAIL + 1))
       echo "[aidata-digest]   ! $src collect timed out/failed — using prior data"
@@ -105,6 +121,9 @@ for src in $SOURCES; do
   else
     if python3 cli.py collect --source "$src"; then
       COLLECT_OK=$((COLLECT_OK + 1))
+    elif is_optional_telemetry_source "$src"; then
+      COLLECT_SKIP=$((COLLECT_SKIP + 1))
+      echo "[aidata-digest]   ! $src optional telemetry skipped — using prior data"
     else
       COLLECT_FAIL=$((COLLECT_FAIL + 1))
       echo "[aidata-digest]   ! $src collect failed — using prior data"
@@ -227,14 +246,15 @@ fi
 if [ -f "$RETRO_ENGINE" ]; then
   run_stage3_step env AIDASH_DISABLE_ICLOUD_MIRROR=1 AIDASH_ICLOUD_SYNC_DIR="$ICLOUD_STAGING_DIR" \
     python3 "$RETRO_ENGINE" agent-efficiency --auto-propose >/dev/null \
-    || { echo "[aidata-digest]   ! agent-efficiency auto-propose warning"; STAGE3_RC=1; }
+    || echo "[aidata-digest]   ! agent-efficiency auto-propose warning"
   ROI_RC=0
   run_stage3_step env AIDASH_DISABLE_ICLOUD_MIRROR=1 AIDASH_ICLOUD_SYNC_DIR="$ICLOUD_STAGING_DIR" \
     python3 "$RETRO_ENGINE" skill-roi --warehouse-db "$AIDATA_HOME/L3_merge/warehouse.db" --auto-propose --no-icloud-mirror >"$ROI_REPORT" \
-    || { ROI_RC=$?; echo "[aidata-digest]   ! skill-roi auto-propose warning"; STAGE3_RC=1; }
+    || { ROI_RC=$?; echo "[aidata-digest]   ! skill-roi auto-propose warning (rc=$ROI_RC)"; }
+  [ -s "$ROI_REPORT" ] || STAGE3_RC=1
   run_stage3_step env AIDASH_DISABLE_ICLOUD_MIRROR=1 AIDASH_ICLOUD_SYNC_DIR="$ICLOUD_STAGING_DIR" \
     python3 "$RETRO_ENGINE" discover >/dev/null \
-    || { echo "[aidata-digest]   ! retro discover warning"; STAGE3_RC=1; }
+    || echo "[aidata-digest]   ! retro discover warning"
 else
   echo "[aidata-digest]   ! retro engine missing"
   STAGE3_RC=1
@@ -244,9 +264,9 @@ if ! run_stage3_step python3 -m L5_apps.digest.skills_roi_snapshot --report "$RO
   STAGE3_RC=1
 fi
 run_stage3_step python3 -m L5_apps.digest.agent_efficiency_snapshot --output "$AGENT_EFFICIENCY_FILE" \
-  || echo "[aidata-digest]   ! agent-efficiency snapshot warning"
+  || { echo "[aidata-digest]   ! agent-efficiency snapshot warning"; STAGE3_RC=1; }
 run_stage3_step python3 -m L5_apps.digest.work_status_snapshot --output "$WORK_STATUS_FILE" \
-  || echo "[aidata-digest]   ! work-status snapshot warning"
+  || { echo "[aidata-digest]   ! work-status snapshot warning"; STAGE3_RC=1; }
 STAGE3_DUR=$(( $(date +%s) - STAGE3_START ))
 STAGE3_STATUS=$([ "$STAGE3_RC" -eq 0 ] && echo "ok" || echo "warning")
 
@@ -285,7 +305,7 @@ python3 - "$JOB_STATE_FILE" "$TODAY" "$FINAL_RC" "$TOTAL_DUR" \
   "$STAGE2_STATUS" "$STAGE2_DUR" \
   "$STAGE3_STATUS" "$STAGE3_DUR" \
   "$STAGE4_STATUS" "$STAGE4_DUR" \
-  "$STAGE5_STATUS" "$STAGE5_DUR" "$SKILLS_ROI_FILE" <<'PYEOF' || true
+  "$STAGE5_STATUS" "$STAGE5_DUR" "$SKILLS_ROI_FILE" "$COLLECT_SKIP" <<'PYEOF' || true
 import json
 import sys
 from datetime import datetime, timezone
@@ -309,7 +329,8 @@ from pathlib import Path
     s5_st,
     s5_dur,
     skills_snapshot_path,
-) = sys.argv[1:18]
+    col_skip,
+) = sys.argv[1:19]
 
 state_path = Path(state_path_raw)
 state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -335,7 +356,11 @@ stages = [
         "exitCode": 0 if s1_st == "ok" else 1,
         "durationSec": int(s1_dur),
         "sourceAsOf": report_date,
-        "detail": f"{col_ok} 源成功" + (f" · {col_fail} 降级" if int(col_fail) > 0 else ""),
+        "detail": (
+            f"{col_ok} 源成功"
+            + (f" · {col_skip} 可选跳过" if int(col_skip) > 0 else "")
+            + (f" · {col_fail} 降级" if int(col_fail) > 0 else "")
+        ),
     },
     {
         "id": "normalize_merge",
