@@ -33,7 +33,8 @@ _INHERITED_ENVIRONMENT = (
     "LANG", "LC_ALL", "LC_CTYPE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
 )
 _REFRESH_SECONDS = 60
-_CLOUD_COMMAND_TIMEOUT_SECONDS = float(os.environ.get("AIDATA_CLOUD_COMMAND_TIMEOUT_SECONDS", "30"))
+_CLOUD_COMMAND_TIMEOUT_SECONDS = float(os.environ.get("AIDATA_CLOUD_COMMAND_TIMEOUT_SECONDS", "8.0"))
+_CLOUD_SYNC_TOTAL_BUDGET_SECONDS = float(os.environ.get("AIDATA_CLOUD_SYNC_BUDGET_SECONDS", "12.0"))
 _ICLOUD_EXPORT_WATERMARK = "icloud_exported_shards_v1"
 _ICLOUD_PULL_WATERMARK = "icloud_pulled_shards_v1"
 _ICLOUD_SOURCES = (
@@ -402,21 +403,22 @@ def _blob_parts(name: str) -> tuple[str, str] | None:
 
 def pull_remote_batches(*, sources: Sequence[str] | None = None) -> int:
     """Pull iCloud shards and download new Azure JSONL batches."""
+    deadline = time.monotonic() + max(1.0, _CLOUD_SYNC_TOTAL_BUDGET_SECONDS)
     selected = sources if sources is not None else ("gtt_ledger", "gtt_receipt", "bot_tl")
     imported = pull_icloud_telemetry_shards(sources=selected)
-    if not AIDATA_SYNC_STORAGE_ACCOUNT:
+    if not AIDATA_SYNC_STORAGE_ACCOUNT or time.monotonic() >= deadline:
         return imported
     env = _child_environment()
     executable = shutil.which("az", path=env.get("PATH"))
     if not executable:
-        return 0
+        return imported
     # Scheduled collectors run in separate processes. Share a short successful
     # refresh window so all three adapters consume one listing/download pass.
     scope = [AIDATA_SYNC_STORAGE_ACCOUNT, AIDATA_SYNC_CONTAINER, AIDATA_SYNC_PREFIX, str(GTT_XFER_DIR.resolve()), "dated-path-v2"]
     refresh = get_watermark("cloud_sync_refresh") or {}
     now = time.time()
     if refresh.get("scope") == scope and 0 <= now - refresh.get("completed_at", 0) < _REFRESH_SECONDS:
-        return 0
+        return imported
     prefix = f"{AIDATA_SYNC_PREFIX}/machines/"
     listed = _run_json(
         executable,
@@ -429,16 +431,22 @@ def pull_remote_batches(*, sources: Sequence[str] | None = None) -> int:
         ],
         env,
     )
-    if not isinstance(listed, list):
-        return 0
+    if not isinstance(listed, list) or time.monotonic() >= deadline:
+        return imported
     # Invalidate flattened-layout watermarks, including undated files that
     # may have been overwritten by a dated batch with the same basename.
     watermark = dict(get_watermark("cloud_sync_batches_v2") or {})
     downloaded = 0
-    complete = True
-    for item in listed:
-        if not isinstance(item, dict):
-            continue
+    had_error = False
+    watermark_dirty = False
+    ordered_items = sorted(
+        (item for item in listed if isinstance(item, dict)),
+        key=lambda item: str(item.get("name") or ""),
+        reverse=True,
+    )
+    for item in ordered_items:
+        if time.monotonic() >= deadline:
+            break
         name = item.get("name")
         parts = _blob_parts(name) if isinstance(name, str) else None
         if not parts:
@@ -453,42 +461,55 @@ def pull_remote_batches(*, sources: Sequence[str] | None = None) -> int:
         # Validate every directory, including the optional date component.
         parents = [sync_root / device_id, target.parent]
         if any(path.is_symlink() or not path.resolve().is_relative_to(sync_root) for path in parents):
-            complete = False
+            had_error = True
             continue
         if target.is_symlink() or not target.resolve().is_relative_to(sync_root):
-            complete = False
+            had_error = True
             continue
         # Recover deleted local targets even if their ETag is unchanged.
         if watermark.get(name) == marker and target.is_file():
             continue
+        expected = _sha_suffix(filename)
+        if expected is not None and target.is_file():
+            try:
+                if (
+                    target.stat().st_size > 0
+                    and hashlib.sha256(target.read_bytes()).hexdigest()[:12] == expected
+                ):
+                    watermark[name] = str(marker)
+                    watermark_dirty = True
+                    continue
+            except OSError:
+                pass
         target_dir = target.parent
         try:
             target_dir.mkdir(parents=True, exist_ok=True)
             fd, temp_name = tempfile.mkstemp(prefix=f".{filename}.", dir=target_dir)
         except OSError:
-            complete = False
+            had_error = True
             continue
         os.close(fd)
         temp_path = Path(temp_name)
         try:
             if not _download(executable, env, name, temp_path):
-                complete = False
+                had_error = True
                 continue
-            expected = _sha_suffix(filename)
             if expected:
                 digest = hashlib.sha256(temp_path.read_bytes()).hexdigest()[:12]
                 if digest != expected:
-                    complete = False
+                    had_error = True
                     continue
             os.replace(temp_path, target)
             watermark[name] = str(marker)
-            set_watermark("cloud_sync_batches_v2", watermark)
+            watermark_dirty = True
             downloaded += 1
         except (OSError, ValueError):
-            complete = False
+            had_error = True
             continue
         finally:
             temp_path.unlink(missing_ok=True)
-    if complete:
+    if watermark_dirty:
+        set_watermark("cloud_sync_batches_v2", watermark)
+    if not had_error:
         set_watermark("cloud_sync_refresh", {"scope": scope, "completed_at": time.time()})
-    return downloaded
+    return imported + downloaded

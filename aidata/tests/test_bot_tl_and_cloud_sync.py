@@ -531,7 +531,115 @@ def test_cloud_sync_keeps_same_named_batches_on_different_dates(monkeypatch, tmp
     }
     watermarks.pop("cloud_sync_refresh")
     assert cloud_sync.pull_remote_batches() == 0
-    assert calls == names
+    assert calls == sorted(names, reverse=True)
+
+
+@pytest.mark.unit
+def test_cloud_sync_fast_adopts_sha_verified_local_files_and_redownloads_corrupt(monkeypatch, tmp_path, watermarks):
+    import hashlib
+
+    monkeypatch.setattr(cloud_sync, "AIDATA_SYNC_STORAGE_ACCOUNT", "testaccount")
+    monkeypatch.setattr(cloud_sync, "GTT_XFER_DIR", tmp_path)
+    monkeypatch.setattr(cloud_sync.shutil, "which", lambda *_args, **_kwargs: "/test/az")
+
+    valid_bytes = b'{"collector":"prmon","seq":1}\n'
+    valid_sha = hashlib.sha256(valid_bytes).hexdigest()[:12]
+    valid_name = f"aidata-sync/v1/machines/device-1/batches/2026-10-28/batch_{valid_sha}.jsonl"
+    valid_target = tmp_path / "azure/device-1/2026-10-28" / f"batch_{valid_sha}.jsonl"
+    valid_target.parent.mkdir(parents=True, exist_ok=True)
+    valid_target.write_bytes(valid_bytes)
+
+    repaired_bytes = b'{"collector":"prmon","seq":2}\n'
+    repaired_sha = hashlib.sha256(repaired_bytes).hexdigest()[:12]
+    corrupt_name = f"aidata-sync/v1/machines/device-1/batches/2026-10-27/batch_{repaired_sha}.jsonl"
+    corrupt_target = tmp_path / "azure/device-1/2026-10-27" / f"batch_{repaired_sha}.jsonl"
+    corrupt_target.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_target.write_bytes(b"corrupt\n")
+
+    fresh_bytes = b'{"collector":"prmon","seq":3}\n'
+    fresh_sha = hashlib.sha256(fresh_bytes).hexdigest()[:12]
+    empty_name = f"aidata-sync/v1/machines/device-1/batches/2026-10-26/batch_{fresh_sha}.jsonl"
+    empty_target = tmp_path / "azure/device-1/2026-10-26" / f"batch_{fresh_sha}.jsonl"
+    empty_target.parent.mkdir(parents=True, exist_ok=True)
+    empty_target.write_bytes(b"")
+
+    monkeypatch.setattr(
+        cloud_sync,
+        "_run_json",
+        lambda *_args: [
+            {"name": empty_name, "etag": "e-empty"},
+            {"name": corrupt_name, "etag": "e-corrupt"},
+            {"name": valid_name, "etag": "e-valid"},
+        ],
+    )
+    payloads = {corrupt_name: repaired_bytes, empty_name: fresh_bytes}
+    calls = []
+
+    def download(_executable, _env, name, destination):
+        calls.append(name)
+        destination.write_bytes(payloads[name])
+        return True
+
+    monkeypatch.setattr(cloud_sync, "_download", download)
+    assert cloud_sync.pull_remote_batches() == 2
+    assert calls == [corrupt_name, empty_name]
+    assert valid_target.read_bytes() == valid_bytes
+    assert corrupt_target.read_bytes() == repaired_bytes
+    assert empty_target.read_bytes() == fresh_bytes
+    assert watermarks["cloud_sync_batches_v2"] == {
+        valid_name: "e-valid",
+        corrupt_name: "e-corrupt",
+        empty_name: "e-empty",
+    }
+    assert "cloud_sync_refresh" in watermarks
+
+
+@pytest.mark.unit
+def test_cloud_sync_budget_expiry_persists_partial_watermark_and_refresh_cooldown(monkeypatch, tmp_path, watermarks):
+    monkeypatch.setattr(cloud_sync, "AIDATA_SYNC_STORAGE_ACCOUNT", "testaccount")
+    monkeypatch.setattr(cloud_sync, "GTT_XFER_DIR", tmp_path)
+    monkeypatch.setattr(cloud_sync.shutil, "which", lambda *_args, **_kwargs: "/test/az")
+    monkeypatch.setattr(cloud_sync, "_CLOUD_SYNC_TOTAL_BUDGET_SECONDS", 5.0)
+
+    mono = [10.0]
+    wall = [1000.0]
+    monkeypatch.setattr(cloud_sync.time, "monotonic", lambda: mono[0])
+    monkeypatch.setattr(cloud_sync.time, "time", lambda: wall[0])
+
+    names = [
+        f"aidata-sync/v1/machines/device-1/batches/{day}/batch.jsonl"
+        for day in ("2026-10-26", "2026-10-27", "2026-10-28")
+    ]
+    list_calls = []
+    download_calls = []
+
+    def listing(*_args):
+        list_calls.append("list")
+        return [{"name": name, "etag": f"etag-{idx}"} for idx, name in enumerate(names)]
+
+    def download(_executable, _env, name, destination):
+        download_calls.append(name)
+        destination.write_bytes(b'{"collector":"prmon"}\n')
+        mono[0] += 3.0
+        return True
+
+    monkeypatch.setattr(cloud_sync, "_run_json", listing)
+    monkeypatch.setattr(cloud_sync, "_download", download)
+
+    assert cloud_sync.pull_remote_batches() == 2
+    assert download_calls == [names[2], names[1]]
+    assert set(watermarks["cloud_sync_batches_v2"]) == {names[2], names[1]}
+    assert "cloud_sync_refresh" in watermarks
+
+    # Sibling collectors in the same cron window reuse the refresh cooldown without invoking az.
+    assert cloud_sync.pull_remote_batches() == 0
+    assert list_calls == ["list"]
+
+    # Next cron window resumes and pulls the remaining older batch.
+    wall[0] += 61.0
+    assert cloud_sync.pull_remote_batches() == 1
+    assert download_calls == [names[2], names[1], names[0]]
+    assert set(watermarks["cloud_sync_batches_v2"]) == set(names)
 
 
 @pytest.mark.unit
