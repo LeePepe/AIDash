@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import socket
 import tarfile
+import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,8 @@ from rawio import read_raw, write_raw
 from state import get_watermark, set_watermark
 
 SOURCE = "gtt_receipt"
+GTT_RECEIPT_COLLECT_BUDGET_SEC = float(os.environ.get("GTT_RECEIPT_COLLECT_BUDGET_SEC", "14.0"))
+_BUNDLE_STATS_WATERMARK = "gtt_receipt_bundle_stats_v1"
 _FILE = re.compile(r"^(?P<prefix>.+?)-r(?P<round>\d+)\.md$")
 _KEY_RE = re.compile(
     r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?(?P<key>[^:|]+?)(?:\*\*)?\s*[:|]\s*(?P<value>.+?)\s*$"
@@ -56,19 +60,22 @@ def _bundle_records(path: Path) -> Iterable[dict[str, Any]]:
             return
         return
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if item.get("collector") in (None, "gtt") and item.get("record_type") == "receipt" and item.get("content"):
-                yield {
-                    "machine_id": str(item.get("machine_id") or "unknown").lower(),
-                    "goal_id": item.get("goal_id") or "unknown",
-                    "rel_path": item.get("rel_path", ""),
-                    "record_type": "receipt",
-                    "content": str(item["content"]),
-                }
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"receipt"' not in line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if item.get("collector") in (None, "gtt") and item.get("record_type") == "receipt" and item.get("content"):
+                    yield {
+                        "machine_id": str(item.get("machine_id") or "unknown").lower(),
+                        "goal_id": item.get("goal_id") or "unknown",
+                        "rel_path": item.get("rel_path", ""),
+                        "record_type": "receipt",
+                        "content": str(item["content"]),
+                    }
     except OSError:
         return
 
@@ -112,11 +119,54 @@ def _receipt_record(record: dict[str, Any]) -> dict[str, Any]:
     return {**clean, **_eval_metadata(content, extra)}
 
 
+def _file_stat_sig(path: Path) -> str | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not os.path.isfile(path):
+        return None
+    return f"{int(st.st_mtime_ns)}:{int(st.st_size)}"
+
+
 def collect() -> int:
     from adapters import cloud_sync
 
-    cloud_sync.pull_remote_batches()
-    records: list[dict[str, Any]] = []
+    total_deadline = time.monotonic() + max(2.0, float(GTT_RECEIPT_COLLECT_BUDGET_SEC))
+    try:
+        cloud_sync.pull_remote_batches(sources=(SOURCE,))
+    except TypeError:
+        cloud_sync.pull_remote_batches()
+    bundle_deadline = max(time.monotonic() + 2.0, total_deadline)
+    old = dict(get_watermark(SOURCE) or {})
+    raw_bundle_stats = get_watermark(_BUNDLE_STATS_WATERMARK)
+    cached_stats = dict(raw_bundle_stats) if isinstance(raw_bundle_stats, dict) and old else {}
+    new_bundle_stats = dict(cached_stats)
+
+    by_key: dict[str, dict[str, Any]] = {}
+    try:
+        bundles = [
+            p for p in GTT_XFER_DIR.rglob("*")
+            if p.suffix in {".jsonl", ".tgz"} and not p.name.startswith(".")
+        ]
+        bundles.sort(key=str, reverse=True)
+    except OSError:
+        bundles = []
+    for bundle in bundles:
+        if time.monotonic() >= bundle_deadline:
+            break
+        stat_key = _normalize_path(str(bundle))
+        sig = _file_stat_sig(bundle)
+        if sig is None:
+            continue
+        if cached_stats.get(stat_key) == sig:
+            new_bundle_stats[stat_key] = sig
+            continue
+        for record in _bundle_records(bundle):
+            key = f"{record['machine_id']}:{record['rel_path']}"
+            by_key.setdefault(key, record)
+        new_bundle_stats[stat_key] = sig
+
     for root in GTT_HANDOFF_ROOTS:
         try:
             goals = [p for p in root.iterdir() if p.is_dir() and not p.name.startswith("_")]
@@ -140,29 +190,23 @@ def collect() -> int:
                     content = path.read_text(encoding="utf-8")
                 except OSError:
                     continue
-                records.append({"machine_id": _machine_id(), "goal_id": goal.name,
-                                "rel_path": f"{goal.name}/receipts/{path.name}",
-                                "record_type": "receipt", "content": _normalize_path(content),
-                                "_goal_skills": goal_skills})
-    try:
-        bundles = sorted(GTT_XFER_DIR.rglob("*.jsonl"))
-        bundles.extend(sorted(GTT_XFER_DIR.rglob("*.tgz")))
-    except OSError:
-        bundles = []
-    for bundle in bundles:
-        records.extend(_bundle_records(bundle))
-    records = [_receipt_record(record) for record in records]
-    old = dict(get_watermark(SOURCE) or {})
+                rec = {"machine_id": _machine_id(), "goal_id": goal.name,
+                       "rel_path": f"{goal.name}/receipts/{path.name}",
+                       "record_type": "receipt", "content": _normalize_path(content),
+                       "_goal_skills": goal_skills}
+                by_key[f"{rec['machine_id']}:{rec['rel_path']}"] = rec
+
     changed = []
-    current: dict[str, str] = {}
-    for record in records:
-        key = f"{record['machine_id']}:{record['rel_path']}"
-        digest = hashlib.sha256(str(record["content"]).encode()).hexdigest()
+    current: dict[str, str] = dict(old)
+    for key, raw_record in by_key.items():
+        digest = hashlib.sha256(str(raw_record["content"]).encode()).hexdigest()
         current[key] = digest
         if old.get(key) != digest:
-            changed.append(record)
+            changed.append(_receipt_record(raw_record))
     count = write_raw(SOURCE, changed)
     set_watermark(SOURCE, current)
+    if new_bundle_stats:
+        set_watermark(_BUNDLE_STATS_WATERMARK, new_bundle_stats)
     return count
 
 

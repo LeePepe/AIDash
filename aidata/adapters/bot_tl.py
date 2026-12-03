@@ -24,7 +24,7 @@ from rawio import read_raw, write_raw
 from state import get_watermark, set_watermark
 
 SOURCE = "bot_tl"
-BOT_TL_COLLECT_BUDGET_SEC = float(os.environ.get("BOT_TL_COLLECT_BUDGET_SEC", "45"))
+BOT_TL_COLLECT_BUDGET_SEC = float(os.environ.get("BOT_TL_COLLECT_BUDGET_SEC", "12.0"))
 _REPLAY_LIMIT = 2048
 _HOME = re.compile(r"(?<![\w-])(?:/Users|/home)/[^/\s]+")
 _EVENT = re.compile(r"^\s*-\s*(?P<ts>\S+)\s*\|\s*EVT=(?P<evt>\S+)\s*\|\s*(?P<rest>.*)$")
@@ -227,11 +227,20 @@ def _remote_records(
     if str(GTT_XFER_DIR).startswith("/Volumes/") and not GTT_XFER_DIR.exists():
         return records
     try:
-        paths = list(GTT_XFER_DIR.rglob("*.jsonl"))
-        paths.extend(GTT_XFER_DIR.rglob("*.tgz"))
+        paths = [
+            p for p in GTT_XFER_DIR.rglob("*")
+            if p.suffix in {".jsonl", ".tgz"} and not p.name.startswith(".")
+        ]
+        paths.sort(key=str, reverse=True)
     except OSError:
         return records
+    _LINE_MARKERS = (
+        "bot_tl", "prmon", "pr_dag", "pr_watch_state", "quota_precheck",
+    )
+
     def add_line(line: str) -> None:
+        if not any(marker in line for marker in _LINE_MARKERS):
+            return
         try:
             item = json.loads(_safe(line))
         except json.JSONDecodeError:
@@ -254,22 +263,33 @@ def _remote_records(
         if file_stats is not None and cached_stats.get(stat_key) == sig:
             updated_stats[stat_key] = sig
             continue
+        aborted = False
         try:
             if path.suffix == ".tgz":
                 with tarfile.open(path, "r:gz") as archive:
                     for member in archive.getmembers():
+                        if deadline is not None and time.monotonic() >= deadline:
+                            aborted = True
+                            break
                         if not member.isfile() or Path(member.name).suffix != ".jsonl":
                             continue
                         content = archive.extractfile(member)
                         if content:
-                            for line in content.read().decode("utf-8").splitlines():
+                            for line in content.read().decode("utf-8", errors="replace").splitlines():
                                 add_line(line)
             else:
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    add_line(line)
+                with path.open(encoding="utf-8", errors="replace") as fh:
+                    for line_no, line in enumerate(fh, 1):
+                        if line_no % 2048 == 0 and deadline is not None and time.monotonic() >= deadline:
+                            aborted = True
+                            break
+                        add_line(line)
         except (OSError, UnicodeDecodeError, tarfile.TarError):
             continue
-        updated_stats[stat_key] = sig
+        if not aborted:
+            updated_stats[stat_key] = sig
+        else:
+            break
     return records
 
 

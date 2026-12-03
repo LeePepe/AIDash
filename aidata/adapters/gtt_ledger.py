@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import socket
 import tarfile
+import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +21,8 @@ from redaction import redact
 from state import get_watermark, set_watermark
 
 SOURCE = "gtt_ledger"
+GTT_LEDGER_COLLECT_BUDGET_SEC = float(os.environ.get("GTT_LEDGER_COLLECT_BUDGET_SEC", "14.0"))
+_BUNDLE_STATS_WATERMARK = "gtt_ledger_bundle_stats_v1"
 _EVENT = re.compile(r"^\s*-\s*(?P<ts>\S+)\s*\|\s*EVT=(?P<evt>\S+)\s*\|\s*(?P<rest>.*)$")
 _KV = re.compile(r"(?P<key>[A-Za-z_]+)=(?P<value>.*?)(?=\s+[A-Za-z_]+=|$)")
 _HOME = re.compile(r"(?<![\w-])(?:/Users|/home)/[^/\s]+")
@@ -72,8 +76,10 @@ def _bundle_records(path: Path) -> Iterable[dict[str, Any]]:
             return
         return
     try:
-        with path.open(encoding="utf-8") as fh:
+        with path.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
+                if '"ledger"' not in line and '"goal"' not in line and '"queue"' not in line:
+                    continue
                 try:
                     item = json.loads(line)
                 except json.JSONDecodeError:
@@ -138,30 +144,70 @@ def _local_records() -> Iterable[dict[str, Any]]:
                 }
 
 
+def _file_stat_sig(path: Path) -> str | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not os.path.isfile(path):
+        return None
+    return f"{int(st.st_mtime_ns)}:{int(st.st_size)}"
+
+
 def collect() -> int:
     from adapters import cloud_sync
 
-    cloud_sync.pull_remote_batches()
-    records = [_ledger_record(record) for record in _local_records()]
+    total_deadline = time.monotonic() + max(2.0, float(GTT_LEDGER_COLLECT_BUDGET_SEC))
     try:
-        bundles = sorted(GTT_XFER_DIR.rglob("*.jsonl"))
-        bundles.extend(sorted(GTT_XFER_DIR.rglob("*.tgz")))
+        cloud_sync.pull_remote_batches(sources=(SOURCE,))
+    except TypeError:
+        cloud_sync.pull_remote_batches()
+    bundle_deadline = max(time.monotonic() + 2.0, total_deadline)
+    old = dict(get_watermark(SOURCE) or {})
+    raw_bundle_stats = get_watermark(_BUNDLE_STATS_WATERMARK)
+    cached_stats = dict(raw_bundle_stats) if isinstance(raw_bundle_stats, dict) and old else {}
+    new_bundle_stats = dict(cached_stats)
+
+    by_key: dict[str, dict[str, Any]] = {}
+    try:
+        bundles = [
+            p for p in GTT_XFER_DIR.rglob("*")
+            if p.suffix in {".jsonl", ".tgz"} and not p.name.startswith(".")
+        ]
+        bundles.sort(key=str, reverse=True)
     except OSError:
         bundles = []
     for bundle in bundles:
-        records.extend(_ledger_record(record) for record in _bundle_records(bundle))
-    records = [_ledger_record(record) for record in records]
-    old = dict(get_watermark(SOURCE) or {})
-    changed = []
-    current: dict[str, str] = {}
-    for record in records:
+        if time.monotonic() >= bundle_deadline:
+            break
+        stat_key = _normalize_path(str(bundle))
+        sig = _file_stat_sig(bundle)
+        if sig is None:
+            continue
+        if cached_stats.get(stat_key) == sig:
+            new_bundle_stats[stat_key] = sig
+            continue
+        for record in _bundle_records(bundle):
+            key = f"{record['machine_id']}:{record['rel_path']}"
+            by_key.setdefault(key, record)
+        new_bundle_stats[stat_key] = sig
+
+    # Local records always win over exported bundle copies of the same machine_id:rel_path.
+    for record in _local_records():
         key = f"{record['machine_id']}:{record['rel_path']}"
-        digest = hashlib.sha256(str(record["content"]).encode()).hexdigest()
+        by_key[key] = record
+
+    changed = []
+    current: dict[str, str] = dict(old)
+    for key, raw_record in by_key.items():
+        digest = hashlib.sha256(str(raw_record["content"]).encode()).hexdigest()
         current[key] = digest
         if old.get(key) != digest:
-            changed.append(record)
+            changed.append(_ledger_record(raw_record))
     count = write_raw(SOURCE, changed)
     set_watermark(SOURCE, current)
+    if new_bundle_stats:
+        set_watermark(_BUNDLE_STATS_WATERMARK, new_bundle_stats)
     return count
 
 
