@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -26,9 +27,12 @@ from typing import Any
 import config
 import serve
 from config import ICLOUD_DRIVE_ROOT, resolve_icloud_sync_dir
-from L5_apps.digest.agent_efficiency_snapshot import load_skill_watermarks_from_warehouse
-from L5_apps.digest.quality_snapshot import load_snapshot_from_warehouse
 from timeutil import CST
+
+from L5_apps.digest.agent_efficiency_snapshot import (
+    load_skill_watermarks_from_warehouse,
+)
+from L5_apps.digest.quality_snapshot import load_snapshot_from_warehouse
 
 _SECTION_TYPES = {
     "S1_pin_drift": dict, "S2_gate_catch": dict, "S3_skill_health": dict,
@@ -156,9 +160,7 @@ def _is_valid_registered_skill(
         known = known | {s.lower() for s in extra_known if s}
     if norm in known:
         return True
-    if skills_repo is not None and norm.endswith("-skill"):
-        return True
-    return False
+    return bool(skills_repo is not None and norm.endswith("-skill"))
 
 
 def _filter_pseudo_skills_from_report(
@@ -2139,6 +2141,62 @@ def write_snapshot(
     if report_was_empty and isinstance(prior_snapshot.get("diagnostics"), dict) and prior_snapshot["diagnostics"]:
         report = dict(prior_snapshot["diagnostics"])
         report_was_empty = False
+    if (
+        producer_exit_code == 0
+        and isinstance(report, dict)
+        and report.get("ok") is True
+        and (
+            report.get("summary") is True
+            or ("low_roi_proposals" in report and any(k not in report for k in _SECTION_TYPES))
+            or ("window_days" in report and any(k not in report for k in _SECTION_TYPES))
+        )
+    ):
+        hydrated_ok = False
+        if os.environ.get("RETRO_ENGINE") or not os.environ.get("PYTEST_CURRENT_TEST"):
+            engine_path = Path(
+                os.environ.get(
+                    "RETRO_ENGINE",
+                    str(_DEFAULT_SKILLS_REPO / "skills" / "retro-loop" / "scripts" / "retro_story_engine.py"),
+                )
+            ).expanduser()
+            if engine_path.is_file() and "def compute_skill_roi" in engine_path.read_text(
+                encoding="utf-8", errors="ignore"
+            ):
+                with contextlib.suppress(Exception):
+                    spec = importlib.util.spec_from_file_location("retro_story_engine_hydrated", engine_path)
+                    if spec is not None and spec.loader is not None:
+                        mod = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(mod)
+                        eff_wh = warehouse_db or (config.WAREHOUSE_DB if not os.environ.get("PYTEST_CURRENT_TEST") else None)
+                        hydrated = mod.compute_skill_roi(warehouse_db=eff_wh, mirror_icloud_roi=False)
+                        if (
+                            isinstance(hydrated, dict)
+                            and hydrated.get("ok") is True
+                            and all(k in hydrated for k in _SECTION_TYPES)
+                            and all(f in hydrated for f in _META)
+                        ):
+                            preserved = {
+                                k: v
+                                for k, v in report.items()
+                                if k in ("auto_proposed", "proposals_written", "proposals_skipped", "low_roi_proposals")
+                                and k not in hydrated
+                            }
+                            report = {
+                                k: v
+                                for k, v in {**hydrated, **preserved}.items()
+                                if k != "summary"
+                            }
+                            hydrated_ok = True
+        if (
+            not hydrated_ok
+            and isinstance(prior_snapshot.get("diagnostics"), dict)
+            and all(k in prior_snapshot["diagnostics"] for k in _SECTION_TYPES)
+            and all(f in prior_snapshot["diagnostics"] for f in _META)
+        ):
+            report = {
+                **prior_snapshot["diagnostics"],
+                **{k: v for k, v in report.items() if k != "summary"},
+            }
     daily: list[dict[str, Any]] = []
     # Only query the producer's explicit observed window. No all-time data
     # labelled 7d, and no generated-at timestamp substituted for source freshness.
