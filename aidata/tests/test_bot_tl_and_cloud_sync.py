@@ -531,7 +531,115 @@ def test_cloud_sync_keeps_same_named_batches_on_different_dates(monkeypatch, tmp
     }
     watermarks.pop("cloud_sync_refresh")
     assert cloud_sync.pull_remote_batches() == 0
-    assert calls == names
+    assert calls == sorted(names, reverse=True)
+
+
+@pytest.mark.unit
+def test_cloud_sync_fast_adopts_sha_verified_local_files_and_redownloads_corrupt(monkeypatch, tmp_path, watermarks):
+    import hashlib
+
+    monkeypatch.setattr(cloud_sync, "AIDATA_SYNC_STORAGE_ACCOUNT", "testaccount")
+    monkeypatch.setattr(cloud_sync, "GTT_XFER_DIR", tmp_path)
+    monkeypatch.setattr(cloud_sync.shutil, "which", lambda *_args, **_kwargs: "/test/az")
+
+    valid_bytes = b'{"collector":"prmon","seq":1}\n'
+    valid_sha = hashlib.sha256(valid_bytes).hexdigest()[:12]
+    valid_name = f"aidata-sync/v1/machines/device-1/batches/2026-10-28/batch_{valid_sha}.jsonl"
+    valid_target = tmp_path / "azure/device-1/2026-10-28" / f"batch_{valid_sha}.jsonl"
+    valid_target.parent.mkdir(parents=True, exist_ok=True)
+    valid_target.write_bytes(valid_bytes)
+
+    repaired_bytes = b'{"collector":"prmon","seq":2}\n'
+    repaired_sha = hashlib.sha256(repaired_bytes).hexdigest()[:12]
+    corrupt_name = f"aidata-sync/v1/machines/device-1/batches/2026-10-27/batch_{repaired_sha}.jsonl"
+    corrupt_target = tmp_path / "azure/device-1/2026-10-27" / f"batch_{repaired_sha}.jsonl"
+    corrupt_target.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_target.write_bytes(b"corrupt\n")
+
+    fresh_bytes = b'{"collector":"prmon","seq":3}\n'
+    fresh_sha = hashlib.sha256(fresh_bytes).hexdigest()[:12]
+    empty_name = f"aidata-sync/v1/machines/device-1/batches/2026-10-26/batch_{fresh_sha}.jsonl"
+    empty_target = tmp_path / "azure/device-1/2026-10-26" / f"batch_{fresh_sha}.jsonl"
+    empty_target.parent.mkdir(parents=True, exist_ok=True)
+    empty_target.write_bytes(b"")
+
+    monkeypatch.setattr(
+        cloud_sync,
+        "_run_json",
+        lambda *_args: [
+            {"name": empty_name, "etag": "e-empty"},
+            {"name": corrupt_name, "etag": "e-corrupt"},
+            {"name": valid_name, "etag": "e-valid"},
+        ],
+    )
+    payloads = {corrupt_name: repaired_bytes, empty_name: fresh_bytes}
+    calls = []
+
+    def download(_executable, _env, name, destination):
+        calls.append(name)
+        destination.write_bytes(payloads[name])
+        return True
+
+    monkeypatch.setattr(cloud_sync, "_download", download)
+    assert cloud_sync.pull_remote_batches() == 2
+    assert calls == [corrupt_name, empty_name]
+    assert valid_target.read_bytes() == valid_bytes
+    assert corrupt_target.read_bytes() == repaired_bytes
+    assert empty_target.read_bytes() == fresh_bytes
+    assert watermarks["cloud_sync_batches_v2"] == {
+        valid_name: "e-valid",
+        corrupt_name: "e-corrupt",
+        empty_name: "e-empty",
+    }
+    assert "cloud_sync_refresh" in watermarks
+
+
+@pytest.mark.unit
+def test_cloud_sync_budget_expiry_persists_partial_watermark_and_refresh_cooldown(monkeypatch, tmp_path, watermarks):
+    monkeypatch.setattr(cloud_sync, "AIDATA_SYNC_STORAGE_ACCOUNT", "testaccount")
+    monkeypatch.setattr(cloud_sync, "GTT_XFER_DIR", tmp_path)
+    monkeypatch.setattr(cloud_sync.shutil, "which", lambda *_args, **_kwargs: "/test/az")
+    monkeypatch.setattr(cloud_sync, "_CLOUD_SYNC_TOTAL_BUDGET_SECONDS", 5.0)
+
+    mono = [10.0]
+    wall = [1000.0]
+    monkeypatch.setattr(cloud_sync.time, "monotonic", lambda: mono[0])
+    monkeypatch.setattr(cloud_sync.time, "time", lambda: wall[0])
+
+    names = [
+        f"aidata-sync/v1/machines/device-1/batches/{day}/batch.jsonl"
+        for day in ("2026-10-26", "2026-10-27", "2026-10-28")
+    ]
+    list_calls = []
+    download_calls = []
+
+    def listing(*_args):
+        list_calls.append("list")
+        return [{"name": name, "etag": f"etag-{idx}"} for idx, name in enumerate(names)]
+
+    def download(_executable, _env, name, destination):
+        download_calls.append(name)
+        destination.write_bytes(b'{"collector":"prmon"}\n')
+        mono[0] += 3.0
+        return True
+
+    monkeypatch.setattr(cloud_sync, "_run_json", listing)
+    monkeypatch.setattr(cloud_sync, "_download", download)
+
+    assert cloud_sync.pull_remote_batches() == 2
+    assert download_calls == [names[2], names[1]]
+    assert set(watermarks["cloud_sync_batches_v2"]) == {names[2], names[1]}
+    assert "cloud_sync_refresh" in watermarks
+
+    # Sibling collectors in the same cron window reuse the refresh cooldown without invoking az.
+    assert cloud_sync.pull_remote_batches() == 0
+    assert list_calls == ["list"]
+
+    # Next cron window resumes and pulls the remaining older batch.
+    wall[0] += 61.0
+    assert cloud_sync.pull_remote_batches() == 1
+    assert download_calls == [names[2], names[1], names[0]]
+    assert set(watermarks["cloud_sync_batches_v2"]) == set(names)
 
 
 @pytest.mark.unit
@@ -620,3 +728,91 @@ def test_bot_tl_normalize_merge_preserves_all_fact_columns(monkeypatch, tmp_path
                 assert warehouse.execute(f"SELECT {projection} FROM {fact}").fetchall() == source.execute(
                     f"SELECT {projection} FROM {table}").fetchall()
                 assert warehouse.execute(f"SELECT cst_day FROM {fact}").fetchone() == ("2026-10-28",)
+
+
+@pytest.mark.unit
+def test_bot_tl_collect_runs_local_records_after_slow_cloud_pull_and_preserves_cached_files(
+    monkeypatch, tmp_path, watermarks,
+):
+    handoff = tmp_path / "handoff"
+    goal = handoff / "goal-1"
+    goal.mkdir(parents=True)
+    (goal / "ledger.md").write_text(
+        "- 2026-10-28T01:00:00+08:00 | EVT=HOT_APPEND | id=B1 note=init\n",
+        encoding="utf-8",
+    )
+    (goal / "pr-watch-state.json").write_text(
+        '{"status":"watching","observed_at":"2026-10-28T01:00:00+08:00"}',
+        encoding="utf-8",
+    )
+
+    xfer = tmp_path / "xfer"
+    bundle = xfer / "azure/d1/2026-10-28/batch.jsonl"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text(
+        json.dumps({
+            "collector": "prmon",
+            "record_type": "prmon_heartbeat",
+            "device_id": "remote-1",
+            "rel_path": "~/handoff/_watch/prmon/heartbeat.json",
+            "payload": {"status": "healthy", "generated_at": "2026-10-28T01:00:00+08:00"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("AIDASH_DISABLE_ICLOUD_MIRROR", raising=False)
+    monkeypatch.setattr(bot_tl, "GTT_HANDOFF_ROOTS", [handoff])
+    monkeypatch.setattr(bot_tl, "GTT_XFER_DIR", xfer)
+    monkeypatch.setattr(bot_tl, "PRMON_WATCH_DIR", tmp_path / "watch")
+    monkeypatch.setattr(bot_tl, "CLAUDE_QUOTA_CACHE", tmp_path / "missing-quota.json")
+    monkeypatch.setattr(bot_tl, "BOT_TL_COLLECT_BUDGET_SEC", 10.0)
+
+    mono = [50.0]
+    monkeypatch.setattr(bot_tl.time, "monotonic", lambda: mono[0])
+
+    def slow_pull(**_kwargs) -> int:
+        mono[0] += 15.0
+        return 0
+
+    monkeypatch.setattr(cloud_sync, "pull_remote_batches", slow_pull)
+
+    written: list[dict] = []
+    monkeypatch.setattr(
+        bot_tl,
+        "write_raw",
+        lambda _source, rows: written.extend(rows) or len(rows),
+    )
+
+    # Pass 1: 15s cloud pull (> 10s budget) still runs _local_records() and _remote_records().
+    assert bot_tl.collect() == 3
+    assert {row["record_type"] for row in written} == {
+        "pr_watch_state", "bot_tl_event", "prmon_heartbeat",
+    }
+    remote_key = json.dumps([
+        "remote-1", "prmon_heartbeat", "~/handoff/_watch/prmon/heartbeat.json",
+    ])
+    assert remote_key in watermarks["bot_tl"]["files"]
+    saved_files = dict(watermarks["bot_tl"]["files"])
+    assert bot_tl._safe(str(bundle)) in watermarks["bot_tl"]["file_stats"]
+
+    # Pass 2: unchanged remote bundle is skipped via file_stats, but files watermark is preserved.
+    assert bot_tl.collect() == 0
+    assert watermarks["bot_tl"]["files"] == saved_files
+
+    # Pass 3: duplicate remote mutable snapshot in a new bundle is deduplicated via preserved files,
+    # while a new local ledger event is still collected after another 15s cloud pull.
+    bundle2 = xfer / "azure/d1/2026-10-29/batch.jsonl"
+    bundle2.parent.mkdir(parents=True)
+    bundle2.write_bytes(bundle.read_bytes())
+    (goal / "ledger.md").write_text(
+        "- 2026-10-28T01:00:00+08:00 | EVT=HOT_APPEND | id=B1 note=init\n"
+        "- 2026-10-28T02:00:00+08:00 | EVT=NEED_GO | id=B2 note=confirm\n",
+        encoding="utf-8",
+    )
+    written.clear()
+    assert bot_tl.collect() == 1
+    assert len(written) == 1
+    assert written[0]["record_type"] == "bot_tl_event"
+    assert written[0]["payload"]["evt"] == "NEED_GO"
+    assert watermarks["bot_tl"]["files"] == saved_files
+
