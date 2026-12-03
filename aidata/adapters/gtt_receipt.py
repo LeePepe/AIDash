@@ -10,6 +10,7 @@ import socket
 import tarfile
 import time
 from collections.abc import Iterable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +20,15 @@ from rawio import read_raw, write_raw
 from state import get_watermark, set_watermark
 
 SOURCE = "gtt_receipt"
-GTT_RECEIPT_COLLECT_BUDGET_SEC = float(os.environ.get("GTT_RECEIPT_COLLECT_BUDGET_SEC", "14.0"))
+GTT_RECEIPT_COLLECT_BUDGET_SEC = float(os.environ.get("GTT_RECEIPT_COLLECT_BUDGET_SEC", "8.0"))
 _BUNDLE_STATS_WATERMARK = "gtt_receipt_bundle_stats_v1"
+_SHA_SUFFIX_RE = re.compile(r"_[0-9a-f]{12}(?=\.[^./]+$)", re.IGNORECASE)
+_BUNDLE_DATE_RE = re.compile(
+    r"(?<!\d)(?:"
+    r"(?P<y1>(?:19|20)\d{2})-(?P<m1>0[1-9]|1[0-2])-(?P<d1>0[1-9]|[12]\d|3[01])"
+    r"|(?P<y2>(?:19|20)\d{2})(?P<m2>0[1-9]|1[0-2])(?P<d2>0[1-9]|[12]\d|3[01])"
+    r")(?!\d)"
+)
 _FILE = re.compile(r"^(?P<prefix>.+?)-r(?P<round>\d+)\.md$")
 _KEY_RE = re.compile(
     r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?(?P<key>[^:|]+?)(?:\*\*)?\s*[:|]\s*(?P<value>.+?)\s*$"
@@ -37,12 +45,56 @@ def _normalize_iso(value: str | None) -> str | None:
     return re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", value)
 
 
-def _bundle_records(path: Path) -> Iterable[dict[str, Any]]:
+def _parse_ts_utc(value: str | None) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = _normalize_iso(value.strip())
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    try:
+        stamp = datetime.fromisoformat(text)
+    except (ValueError, OverflowError):
+        return None
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=timezone.utc)  # noqa: UP017
+    return stamp.astimezone(timezone.utc)  # noqa: UP017
+
+
+def _bundle_sort_key(path: Path) -> tuple[int, str, str]:
+    try:
+        rel = path.relative_to(GTT_XFER_DIR).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    cleaned = _SHA_SUFFIX_RE.sub("", rel)
+    match = _BUNDLE_DATE_RE.search(cleaned)
+    if not match:
+        return (0, "", rel)
+    year = match.group("y1") or match.group("y2")
+    month = match.group("m1") or match.group("m2")
+    day = match.group("d1") or match.group("d2")
+    return (1, f"{year}-{month}-{day}", rel)
+
+
+def _bundle_records(
+    path: Path,
+    *,
+    deadline: float | None = None,
+    scan_state: dict[str, bool] | None = None,
+) -> Iterable[dict[str, Any]]:
+    if scan_state is not None:
+        scan_state["aborted"] = False
+        scan_state["complete"] = False
     machine_id = (path.stem.removeprefix("gtt-bundle-") or "bundle").lower()
     if path.suffix == ".tgz":
         try:
             with tarfile.open(path, "r:gz") as archive:
                 for member in archive.getmembers():
+                    if deadline is not None and time.monotonic() >= deadline:
+                        if scan_state is not None:
+                            scan_state["aborted"] = True
+                        return
                     if not member.isfile() or Path(member.name).parent.name != "receipts":
                         continue
                     content = archive.extractfile(member)
@@ -58,10 +110,16 @@ def _bundle_records(path: Path) -> Iterable[dict[str, Any]]:
                     }
         except (OSError, tarfile.TarError, UnicodeDecodeError):
             return
+        if scan_state is not None:
+            scan_state["complete"] = True
         return
     try:
         with path.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for line_no, line in enumerate(fh, 1):
+                if line_no % 2048 == 0 and deadline is not None and time.monotonic() >= deadline:
+                    if scan_state is not None:
+                        scan_state["aborted"] = True
+                    return
                 if '"receipt"' not in line:
                     continue
                 try:
@@ -78,6 +136,8 @@ def _bundle_records(path: Path) -> Iterable[dict[str, Any]]:
                     }
     except OSError:
         return
+    if scan_state is not None:
+        scan_state["complete"] = True
 
 
 _SKILL_RE = re.compile(r"(?:/([A-Za-z][A-Za-z0-9._-]{1,127})\b|skills/([A-Za-z][A-Za-z0-9._-]{1,127})\b|\bSkill\s*[:=]\s*([A-Za-z][A-Za-z0-9._-]{1,127}))", re.IGNORECASE)
@@ -132,12 +192,11 @@ def _file_stat_sig(path: Path) -> str | None:
 def collect() -> int:
     from adapters import cloud_sync
 
-    total_deadline = time.monotonic() + max(2.0, float(GTT_RECEIPT_COLLECT_BUDGET_SEC))
     try:
         cloud_sync.pull_remote_batches(sources=(SOURCE,))
     except TypeError:
         cloud_sync.pull_remote_batches()
-    bundle_deadline = max(time.monotonic() + 2.0, total_deadline)
+    bundle_deadline = time.monotonic() + max(2.0, float(GTT_RECEIPT_COLLECT_BUDGET_SEC))
     old = dict(get_watermark(SOURCE) or {})
     raw_bundle_stats = get_watermark(_BUNDLE_STATS_WATERMARK)
     cached_stats = dict(raw_bundle_stats) if isinstance(raw_bundle_stats, dict) and old else {}
@@ -149,7 +208,7 @@ def collect() -> int:
             p for p in GTT_XFER_DIR.rglob("*")
             if p.suffix in {".jsonl", ".tgz"} and not p.name.startswith(".")
         ]
-        bundles.sort(key=str, reverse=True)
+        bundles.sort(key=_bundle_sort_key)
     except OSError:
         bundles = []
     for bundle in bundles:
@@ -162,10 +221,23 @@ def collect() -> int:
         if cached_stats.get(stat_key) == sig:
             new_bundle_stats[stat_key] = sig
             continue
-        for record in _bundle_records(bundle):
+        scan_state = {"aborted": False, "complete": False}
+        bundle_by_key: dict[str, dict[str, Any]] = {}
+        try:
+            records_iter = _bundle_records(
+                bundle, deadline=bundle_deadline, scan_state=scan_state,
+            )
+        except TypeError:
+            records_iter = _bundle_records(bundle)
+            scan_state["complete"] = True
+        for record in records_iter:
             key = f"{record['machine_id']}:{record['rel_path']}"
-            by_key.setdefault(key, record)
-        new_bundle_stats[stat_key] = sig
+            bundle_by_key[key] = record
+        if scan_state["aborted"]:
+            break
+        if scan_state["complete"]:
+            by_key.update(bundle_by_key)
+            new_bundle_stats[stat_key] = sig
 
     for root in GTT_HANDOFF_ROOTS:
         try:
@@ -421,6 +493,15 @@ def normalize() -> int:
                     meta["skills_used"] = json.dumps(merged_skills, ensure_ascii=False)
             except ValueError:
                 pass
+        completed_at = _normalize_iso(
+            _field(content, ("Timestamp", "Updated", "Ended", "Reviewed At"))
+        ) or _normalize_iso(record.get("mtime_iso"))
+        existing = task_rows.get(uid)
+        if existing is not None:
+            existing_dt = _parse_ts_utc(existing.get("completed_at"))
+            candidate_dt = _parse_ts_utc(completed_at)
+            if existing_dt is not None and (candidate_dt is None or candidate_dt < existing_dt):
+                continue
         task_rows[uid] = {
             "receipt_uid": uid, "goal_uid": f"{machine_id}:{goal}",
             "machine_id": machine_id, "goal_id": goal,
@@ -429,9 +510,7 @@ def normalize() -> int:
             "model_id": model, "vendor": None, "status": status, "v5_verdict": v5,
             "head_sha": head_match.group(0) if head_match else None,
             "receipt_sha256": hashlib.sha256(content.encode()).hexdigest(),
-            "completed_at": _normalize_iso(
-                _field(content, ("Timestamp", "Updated", "Ended", "Reviewed At"))
-            ) or _normalize_iso(record.get("mtime_iso")),
+            "completed_at": completed_at,
             **meta,
             '"escape"': meta.get("escape"),
         }

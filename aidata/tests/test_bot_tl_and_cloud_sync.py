@@ -728,3 +728,91 @@ def test_bot_tl_normalize_merge_preserves_all_fact_columns(monkeypatch, tmp_path
                 assert warehouse.execute(f"SELECT {projection} FROM {fact}").fetchall() == source.execute(
                     f"SELECT {projection} FROM {table}").fetchall()
                 assert warehouse.execute(f"SELECT cst_day FROM {fact}").fetchone() == ("2026-10-28",)
+
+
+@pytest.mark.unit
+def test_bot_tl_collect_runs_local_records_after_slow_cloud_pull_and_preserves_cached_files(
+    monkeypatch, tmp_path, watermarks,
+):
+    handoff = tmp_path / "handoff"
+    goal = handoff / "goal-1"
+    goal.mkdir(parents=True)
+    (goal / "ledger.md").write_text(
+        "- 2026-10-28T01:00:00+08:00 | EVT=HOT_APPEND | id=B1 note=init\n",
+        encoding="utf-8",
+    )
+    (goal / "pr-watch-state.json").write_text(
+        '{"status":"watching","observed_at":"2026-10-28T01:00:00+08:00"}',
+        encoding="utf-8",
+    )
+
+    xfer = tmp_path / "xfer"
+    bundle = xfer / "azure/d1/2026-10-28/batch.jsonl"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text(
+        json.dumps({
+            "collector": "prmon",
+            "record_type": "prmon_heartbeat",
+            "device_id": "remote-1",
+            "rel_path": "~/handoff/_watch/prmon/heartbeat.json",
+            "payload": {"status": "healthy", "generated_at": "2026-10-28T01:00:00+08:00"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("AIDASH_DISABLE_ICLOUD_MIRROR", raising=False)
+    monkeypatch.setattr(bot_tl, "GTT_HANDOFF_ROOTS", [handoff])
+    monkeypatch.setattr(bot_tl, "GTT_XFER_DIR", xfer)
+    monkeypatch.setattr(bot_tl, "PRMON_WATCH_DIR", tmp_path / "watch")
+    monkeypatch.setattr(bot_tl, "CLAUDE_QUOTA_CACHE", tmp_path / "missing-quota.json")
+    monkeypatch.setattr(bot_tl, "BOT_TL_COLLECT_BUDGET_SEC", 10.0)
+
+    mono = [50.0]
+    monkeypatch.setattr(bot_tl.time, "monotonic", lambda: mono[0])
+
+    def slow_pull(**_kwargs) -> int:
+        mono[0] += 15.0
+        return 0
+
+    monkeypatch.setattr(cloud_sync, "pull_remote_batches", slow_pull)
+
+    written: list[dict] = []
+    monkeypatch.setattr(
+        bot_tl,
+        "write_raw",
+        lambda _source, rows: written.extend(rows) or len(rows),
+    )
+
+    # Pass 1: 15s cloud pull (> 10s budget) still runs _local_records() and _remote_records().
+    assert bot_tl.collect() == 3
+    assert {row["record_type"] for row in written} == {
+        "pr_watch_state", "bot_tl_event", "prmon_heartbeat",
+    }
+    remote_key = json.dumps([
+        "remote-1", "prmon_heartbeat", "~/handoff/_watch/prmon/heartbeat.json",
+    ])
+    assert remote_key in watermarks["bot_tl"]["files"]
+    saved_files = dict(watermarks["bot_tl"]["files"])
+    assert bot_tl._safe(str(bundle)) in watermarks["bot_tl"]["file_stats"]
+
+    # Pass 2: unchanged remote bundle is skipped via file_stats, but files watermark is preserved.
+    assert bot_tl.collect() == 0
+    assert watermarks["bot_tl"]["files"] == saved_files
+
+    # Pass 3: duplicate remote mutable snapshot in a new bundle is deduplicated via preserved files,
+    # while a new local ledger event is still collected after another 15s cloud pull.
+    bundle2 = xfer / "azure/d1/2026-10-29/batch.jsonl"
+    bundle2.parent.mkdir(parents=True)
+    bundle2.write_bytes(bundle.read_bytes())
+    (goal / "ledger.md").write_text(
+        "- 2026-10-28T01:00:00+08:00 | EVT=HOT_APPEND | id=B1 note=init\n"
+        "- 2026-10-28T02:00:00+08:00 | EVT=NEED_GO | id=B2 note=confirm\n",
+        encoding="utf-8",
+    )
+    written.clear()
+    assert bot_tl.collect() == 1
+    assert len(written) == 1
+    assert written[0]["record_type"] == "bot_tl_event"
+    assert written[0]["payload"]["evt"] == "NEED_GO"
+    assert watermarks["bot_tl"]["files"] == saved_files
+

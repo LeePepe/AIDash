@@ -24,7 +24,7 @@ from rawio import read_raw, write_raw
 from state import get_watermark, set_watermark
 
 SOURCE = "bot_tl"
-BOT_TL_COLLECT_BUDGET_SEC = float(os.environ.get("BOT_TL_COLLECT_BUDGET_SEC", "12.0"))
+BOT_TL_COLLECT_BUDGET_SEC = float(os.environ.get("BOT_TL_COLLECT_BUDGET_SEC", "10.0"))
 _REPLAY_LIMIT = 2048
 _HOME = re.compile(r"(?<![\w-])(?:/Users|/home)/[^/\s]+")
 _EVENT = re.compile(r"^\s*-\s*(?P<ts>\S+)\s*\|\s*EVT=(?P<evt>\S+)\s*\|\s*(?P<rest>.*)$")
@@ -296,12 +296,12 @@ def _remote_records(
 def collect() -> int:
     from adapters import cloud_sync
 
-    deadline = time.monotonic() + max(1.0, float(BOT_TL_COLLECT_BUDGET_SEC))
     if os.environ.get("AIDASH_DISABLE_ICLOUD_MIRROR") != "1":
         try:
             cloud_sync.pull_remote_batches(sources=(SOURCE,))
         except TypeError:
             cloud_sync.pull_remote_batches()
+    post_pull_budget = max(2.0, float(BOT_TL_COLLECT_BUDGET_SEC))
     old = get_watermark(SOURCE) or {}
     old_files = old.get("files", {}) if isinstance(old.get("files"), dict) else {}
     old_file_stats = old.get("file_stats", {}) if isinstance(old.get("file_stats"), dict) else {}
@@ -311,13 +311,14 @@ def collect() -> int:
         local_recs = _local_records(
             file_stats=old_file_stats,
             new_file_stats=new_file_stats,
-            deadline=deadline,
+            deadline=None,
         )
     except TypeError:
         local_recs = _local_records()
     if os.environ.get("AIDASH_DISABLE_ICLOUD_MIRROR") == "1":
         remote_recs = []
     else:
+        deadline = time.monotonic() + post_pull_budget
         try:
             remote_recs = _remote_records(
                 file_stats=old_file_stats,
@@ -331,7 +332,7 @@ def collect() -> int:
     # may replay records once; normalization uses content identities.
     replay = list(dict.fromkeys(old.get("replay", [])))[-_REPLAY_LIMIT:]
     seen = set(replay)
-    files: dict[str, str] = {}
+    files: dict[str, str] = dict(old_files) if new_file_stats else {}
     changed: list[dict[str, Any]] = []
     for record in records:
         digest = hashlib.sha256(

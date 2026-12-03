@@ -302,3 +302,246 @@ def test_gtt_receipt_normalizes_prose_and_inline_roles_to_canonical_set(
     assert role_name == expected_role
     assert role_name in gtt_receipt._CANONICAL_ROLES
 
+
+@pytest.mark.unit
+def test_gtt_ledger_collect_keeps_latest_line_and_chronological_bundles(monkeypatch, tmp_path):
+    import json
+
+    from adapters import cloud_sync
+
+    xfer = tmp_path / "xfer"
+    handoff = tmp_path / "handoff"
+    handoff.mkdir()
+    watermarks: dict = {}
+    written: list[dict] = []
+
+    undated = xfer / "azure/d1/batch.jsonl"
+    undated_sha = xfer / "azure/d1/batch_20261231abcd.jsonl"
+    older = xfer / "azure/d1/2026-10-27/batch.jsonl"
+    newer = xfer / "azure/d1/2026-10-28/20261028T010203_deadbeef1234.jsonl"
+    for target in (undated, older, newer):
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(gtt_ledger, "GTT_XFER_DIR", xfer)
+    monkeypatch.setattr(gtt_ledger, "GTT_HANDOFF_ROOTS", (handoff,))
+    monkeypatch.setattr(gtt_ledger, "GTT_LEDGER_COLLECT_BUDGET_SEC", 3.5)
+    monkeypatch.setattr(gtt_ledger, "get_watermark", watermarks.get)
+    monkeypatch.setattr(gtt_ledger, "set_watermark", watermarks.__setitem__)
+    monkeypatch.setattr(
+        gtt_ledger,
+        "write_raw",
+        lambda _source, rows: written.extend(rows) or len(rows),
+    )
+
+    assert sorted([newer, older, undated], key=gtt_ledger._bundle_sort_key) == [
+        undated, older, newer,
+    ]
+    assert gtt_ledger._bundle_sort_key(undated_sha)[0] == 0
+
+    def ledger_line(content: str) -> str:
+        return json.dumps({
+            "collector": "gtt",
+            "record_type": "ledger",
+            "machine_id": "d1",
+            "goal_id": "g1",
+            "rel_path": "g1/ledger.md",
+            "content": content,
+        }) + "\n"
+
+    undated.write_text(ledger_line("# v0 undated\n"), encoding="utf-8")
+    older.write_text(
+        ledger_line("# v1 early\n") + ledger_line("# v1 latest\n"),
+        encoding="utf-8",
+    )
+    newer.write_text(
+        ledger_line("# v2 early\n") + ("{}\n" * 2049) + ledger_line("# v2 final\n"),
+        encoding="utf-8",
+    )
+
+    mono = [100.0]
+    step = [1.0]
+
+    def fake_monotonic() -> float:
+        current = mono[0]
+        mono[0] += step[0]
+        return current
+
+    def slow_pull(**_kwargs) -> int:
+        mono[0] += 15.0
+        return 0
+
+    monkeypatch.setattr(gtt_ledger.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(cloud_sync, "pull_remote_batches", slow_pull)
+
+    orig_bundle_records = gtt_ledger._bundle_records
+    scanned_paths: list[Path] = []
+
+    def tracked_bundle_records(path: Path, **kwargs):
+        scanned_paths.append(path)
+        return orig_bundle_records(path, **kwargs)
+
+    monkeypatch.setattr(gtt_ledger, "_bundle_records", tracked_bundle_records)
+
+    # Pass 1: scans undated -> older (latest line wins), then aborts mid-way through >2048-line newer.
+    assert gtt_ledger.collect() == 1
+    assert scanned_paths == [undated, older, newer]
+    assert [row["content"] for row in written] == ["# v1 latest\n"]
+    stats_pass1 = watermarks["gtt_ledger_bundle_stats_v1"]
+    assert gtt_ledger._normalize_path(str(undated)) in stats_pass1
+    assert gtt_ledger._normalize_path(str(older)) in stats_pass1
+    assert gtt_ledger._normalize_path(str(newer)) not in stats_pass1
+
+    # Pass 2: skips cached undated + older, completes newer and emits v2 final without stale rollback.
+    scanned_paths.clear()
+    step[0] = 0.01
+    assert gtt_ledger.collect() == 1
+    assert scanned_paths == [newer]
+    assert [row["content"] for row in written] == ["# v1 latest\n", "# v2 final\n"]
+    assert gtt_ledger._normalize_path(str(newer)) in watermarks["gtt_ledger_bundle_stats_v1"]
+
+    # Pass 3: all unchanged bundles are skipped via gtt_ledger_bundle_stats_v1.
+    scanned_paths.clear()
+    assert gtt_ledger.collect() == 0
+    assert scanned_paths == []
+
+
+@pytest.mark.unit
+def test_gtt_receipt_collect_and_normalize_prevent_stale_overwrite(monkeypatch, tmp_path):
+    import json
+
+    from adapters import cloud_sync
+
+    xfer = tmp_path / "xfer"
+    handoff = tmp_path / "handoff"
+    handoff.mkdir()
+    watermarks: dict = {}
+    raw_rows: list[dict] = []
+
+    undated = xfer / "azure/d1/batch.jsonl"
+    shard = xfer / "icloud/macbook/gtt_receipt-2026-10-28.jsonl"
+    undated.parent.mkdir(parents=True, exist_ok=True)
+    shard.parent.mkdir(parents=True, exist_ok=True)
+
+    def receipt_line(content: str) -> str:
+        return json.dumps({
+            "collector": "gtt",
+            "record_type": "receipt",
+            "machine_id": "d1",
+            "goal_id": "g1",
+            "rel_path": "g1/receipts/T1-writer-r1.md",
+            "content": content,
+        }) + "\n"
+
+    undated.write_text(
+        receipt_line(
+            "- **Status**: in_progress\n"
+            "- **Role / Model**: writer / gpt-5.6-luna\n"
+            "- **Timestamp**: 2026-10-26T01:00:00Z\n"
+        ),
+        encoding="utf-8",
+    )
+    shard.write_text(
+        receipt_line(
+            "- **Status**: in_progress\n"
+            "- **Role / Model**: writer / gpt-5.6-luna\n"
+            "- **Timestamp**: 2026-10-28T01:00:00+08:00\n"
+        )
+        + receipt_line(
+            "- **Status**: completed\n"
+            "- **Role / Model**: writer / gpt-5.6-luna\n"
+            "- **head**: abcdef1\n"
+            "- **Timestamp**: 2026-10-28T03:00:00+08:00\n"
+        ),
+        encoding="utf-8",
+    )
+
+    mono = [20.0]
+    monkeypatch.setattr(gtt_receipt.time, "monotonic", lambda: mono[0])
+    monkeypatch.setattr(
+        cloud_sync,
+        "pull_remote_batches",
+        lambda **_kwargs: mono.__setitem__(0, mono[0] + 15.0) or 0,
+    )
+    monkeypatch.setattr(gtt_receipt, "GTT_XFER_DIR", xfer)
+    monkeypatch.setattr(gtt_receipt, "GTT_HANDOFF_ROOTS", (handoff,))
+    monkeypatch.setattr(gtt_receipt, "get_watermark", watermarks.get)
+    monkeypatch.setattr(gtt_receipt, "set_watermark", watermarks.__setitem__)
+    monkeypatch.setattr(
+        gtt_receipt,
+        "write_raw",
+        lambda _source, rows: raw_rows.extend(rows) or len(rows),
+    )
+
+    orig_bundle_records = gtt_receipt._bundle_records
+    scanned: list[Path] = []
+
+    def tracked_bundle_records(path: Path, **kwargs):
+        scanned.append(path)
+        return orig_bundle_records(path, **kwargs)
+
+    monkeypatch.setattr(gtt_receipt, "_bundle_records", tracked_bundle_records)
+
+    assert gtt_receipt.collect() == 1
+    assert scanned == [undated, shard]
+    assert len(raw_rows) == 1
+    assert "2026-10-28T03:00:00+08:00" in raw_rows[0]["content"]
+
+    scanned.clear()
+    assert gtt_receipt.collect() == 0
+    assert scanned == []
+    assert gtt_receipt._normalize_path(str(shard)) in watermarks["gtt_receipt_bundle_stats_v1"]
+
+    # Append out-of-order older and untimed snapshots after the newer 03:00+08:00 raw record.
+    raw_rows.extend([
+        {
+            "machine_id": "d1",
+            "goal_id": "g1",
+            "record_type": "receipt",
+            "rel_path": "g1/receipts/T1-writer-r1.md",
+            "content": (
+                "- **Status**: failed\n"
+                "- **Verdict**: FAIL\n"
+                "- **Updated**: 2026-10-28T02:00:00+0800\n"
+            ),
+        },
+        {
+            "machine_id": "d1",
+            "goal_id": "g1",
+            "record_type": "receipt",
+            "rel_path": "g1/receipts/T1-writer-r1.md",
+            "content": "- **Status**: in_progress\n- **Role / Model**: writer / gpt-5.6-luna\n",
+        },
+    ])
+    captured: dict[str, list[dict]] = {}
+    monkeypatch.setattr(gtt_receipt, "read_raw", lambda _source: raw_rows)
+    monkeypatch.setattr(gtt_receipt, "_profiles", list)
+    monkeypatch.setattr(
+        gtt_receipt,
+        "write_clean",
+        lambda _source, table, _ddl, rows, _columns: captured.__setitem__(table, rows) or len(rows),
+    )
+
+    assert gtt_receipt.normalize() == 1
+    row = captured["task_run"][0]
+    assert row["status"] == "completed"
+    assert row["head_sha"] == "abcdef1"
+    assert row["completed_at"] == "2026-10-28T03:00:00+08:00"
+
+    # A genuinely newer timestamp still updates task_run.
+    raw_rows.append({
+        "machine_id": "d1",
+        "goal_id": "g1",
+        "record_type": "receipt",
+        "rel_path": "g1/receipts/T1-writer-r1.md",
+        "content": (
+            "- **Status**: completed\n"
+            "- **Verdict**: PASS\n"
+            "- **head**: fedcba9\n"
+            "- **Timestamp**: 2026-10-28T04:00:00+08:00\n"
+        ),
+    })
+    assert gtt_receipt.normalize() == 1
+    assert captured["task_run"][0]["head_sha"] == "fedcba9"
+    assert captured["task_run"][0]["completed_at"] == "2026-10-28T04:00:00+08:00"
+
+

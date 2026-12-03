@@ -21,8 +21,15 @@ from redaction import redact
 from state import get_watermark, set_watermark
 
 SOURCE = "gtt_ledger"
-GTT_LEDGER_COLLECT_BUDGET_SEC = float(os.environ.get("GTT_LEDGER_COLLECT_BUDGET_SEC", "14.0"))
+GTT_LEDGER_COLLECT_BUDGET_SEC = float(os.environ.get("GTT_LEDGER_COLLECT_BUDGET_SEC", "8.0"))
 _BUNDLE_STATS_WATERMARK = "gtt_ledger_bundle_stats_v1"
+_SHA_SUFFIX_RE = re.compile(r"_[0-9a-f]{12}(?=\.[^./]+$)", re.IGNORECASE)
+_BUNDLE_DATE_RE = re.compile(
+    r"(?<!\d)(?:"
+    r"(?P<y1>(?:19|20)\d{2})-(?P<m1>0[1-9]|1[0-2])-(?P<d1>0[1-9]|[12]\d|3[01])"
+    r"|(?P<y2>(?:19|20)\d{2})(?P<m2>0[1-9]|1[0-2])(?P<d2>0[1-9]|[12]\d|3[01])"
+    r")(?!\d)"
+)
 _EVENT = re.compile(r"^\s*-\s*(?P<ts>\S+)\s*\|\s*EVT=(?P<evt>\S+)\s*\|\s*(?P<rest>.*)$")
 _KV = re.compile(r"(?P<key>[A-Za-z_]+)=(?P<value>.*?)(?=\s+[A-Za-z_]+=|$)")
 _HOME = re.compile(r"(?<![\w-])(?:/Users|/home)/[^/\s]+")
@@ -42,7 +49,30 @@ def _normalize_path(value: str) -> str:
     return _HOME.sub("~", value)
 
 
-def _bundle_records(path: Path) -> Iterable[dict[str, Any]]:
+def _bundle_sort_key(path: Path) -> tuple[int, str, str]:
+    try:
+        rel = path.relative_to(GTT_XFER_DIR).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    cleaned = _SHA_SUFFIX_RE.sub("", rel)
+    match = _BUNDLE_DATE_RE.search(cleaned)
+    if not match:
+        return (0, "", rel)
+    year = match.group("y1") or match.group("y2")
+    month = match.group("m1") or match.group("m2")
+    day = match.group("d1") or match.group("d2")
+    return (1, f"{year}-{month}-{day}", rel)
+
+
+def _bundle_records(
+    path: Path,
+    *,
+    deadline: float | None = None,
+    scan_state: dict[str, bool] | None = None,
+) -> Iterable[dict[str, Any]]:
+    if scan_state is not None:
+        scan_state["aborted"] = False
+        scan_state["complete"] = False
     machine_id = (path.stem.removeprefix("gtt-bundle-") or "bundle").lower()
     try:
         mtime_iso = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()  # noqa: UP017
@@ -52,6 +82,10 @@ def _bundle_records(path: Path) -> Iterable[dict[str, Any]]:
         try:
             with tarfile.open(path, "r:gz") as archive:
                 for member in archive.getmembers():
+                    if deadline is not None and time.monotonic() >= deadline:
+                        if scan_state is not None:
+                            scan_state["aborted"] = True
+                        return
                     if not member.isfile() or Path(member.name).name not in {"ledger.md", "goal.md", "queue.json"}:
                         continue
                     content = archive.extractfile(member)
@@ -74,10 +108,16 @@ def _bundle_records(path: Path) -> Iterable[dict[str, Any]]:
                     }
         except (OSError, tarfile.TarError, UnicodeDecodeError):
             return
+        if scan_state is not None:
+            scan_state["complete"] = True
         return
     try:
         with path.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for line_no, line in enumerate(fh, 1):
+                if line_no % 2048 == 0 and deadline is not None and time.monotonic() >= deadline:
+                    if scan_state is not None:
+                        scan_state["aborted"] = True
+                    return
                 if '"ledger"' not in line and '"goal"' not in line and '"queue"' not in line:
                     continue
                 try:
@@ -103,6 +143,8 @@ def _bundle_records(path: Path) -> Iterable[dict[str, Any]]:
                     }
     except OSError:
         return
+    if scan_state is not None:
+        scan_state["complete"] = True
 
 
 def _eval_metadata(content: str, *, fallback_case: str | None = None) -> dict[str, Any]:
@@ -157,12 +199,11 @@ def _file_stat_sig(path: Path) -> str | None:
 def collect() -> int:
     from adapters import cloud_sync
 
-    total_deadline = time.monotonic() + max(2.0, float(GTT_LEDGER_COLLECT_BUDGET_SEC))
     try:
         cloud_sync.pull_remote_batches(sources=(SOURCE,))
     except TypeError:
         cloud_sync.pull_remote_batches()
-    bundle_deadline = max(time.monotonic() + 2.0, total_deadline)
+    bundle_deadline = time.monotonic() + max(2.0, float(GTT_LEDGER_COLLECT_BUDGET_SEC))
     old = dict(get_watermark(SOURCE) or {})
     raw_bundle_stats = get_watermark(_BUNDLE_STATS_WATERMARK)
     cached_stats = dict(raw_bundle_stats) if isinstance(raw_bundle_stats, dict) and old else {}
@@ -174,7 +215,7 @@ def collect() -> int:
             p for p in GTT_XFER_DIR.rglob("*")
             if p.suffix in {".jsonl", ".tgz"} and not p.name.startswith(".")
         ]
-        bundles.sort(key=str, reverse=True)
+        bundles.sort(key=_bundle_sort_key)
     except OSError:
         bundles = []
     for bundle in bundles:
@@ -187,10 +228,23 @@ def collect() -> int:
         if cached_stats.get(stat_key) == sig:
             new_bundle_stats[stat_key] = sig
             continue
-        for record in _bundle_records(bundle):
+        scan_state = {"aborted": False, "complete": False}
+        bundle_by_key: dict[str, dict[str, Any]] = {}
+        try:
+            records_iter = _bundle_records(
+                bundle, deadline=bundle_deadline, scan_state=scan_state,
+            )
+        except TypeError:
+            records_iter = _bundle_records(bundle)
+            scan_state["complete"] = True
+        for record in records_iter:
             key = f"{record['machine_id']}:{record['rel_path']}"
-            by_key.setdefault(key, record)
-        new_bundle_stats[stat_key] = sig
+            bundle_by_key[key] = record
+        if scan_state["aborted"]:
+            break
+        if scan_state["complete"]:
+            by_key.update(bundle_by_key)
+            new_bundle_stats[stat_key] = sig
 
     # Local records always win over exported bundle copies of the same machine_id:rel_path.
     for record in _local_records():
