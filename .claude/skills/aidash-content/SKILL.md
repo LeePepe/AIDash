@@ -1,12 +1,16 @@
 ---
 name: aidash-content
-description: Use when adding or changing content that shows up in the AIDash daily briefing — a new card, a new metric/indicator, a new data source, or reshaping an existing card. Enforces layer-through implementation across the pipeline (aidata data-production → AIDash display) so you never patch only the last layer (a hollow card with no upstream data). Trigger phrases include "AIDash 加一张卡/加个指标/改卡片", "在 briefing 里显示 X", "aidash 数据不对/是空的", "从 aidata 到 AIDash 加内容", "新增数据源到日报". Also covers the contract-sync check (aidata payload ↔ AIDashCore schema), the verify+push loop, and scaffolding a brand-new CardType.
+description: Use when adding or modifying AIDash daily briefing cards, metrics, or data sources. Enforces layer-through implementation across aidata L1–L5 and AIDashCore/AIDashUI, contract-sync verification, real-data push checks, and CardType scaffolding so no hollow card ships.
 allowed-tools: Read, Write, Edit, Bash, Grep, Glob
 ---
 
 # AIDash Content — layer-through change router
 
 **Announce at start:** "I'm using the aidash-content skill."
+
+## Trigger Phrases
+
+Use this skill for requests such as `"AIDash 加一张卡/加个指标/改卡片"`, `"在 briefing 里显示 X"`, `"aidash 数据不对/是空的"`, `"从 aidata 到 AIDash 加内容"`, or `"新增数据源到日报"`.
 
 AIDash briefing content spans **two layers of one repo** (Python data production →
 Swift display). The #1 failure mode is patching only
