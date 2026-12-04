@@ -57,6 +57,13 @@ _DOWNGRADE_FINDING_USD = 500.0
 _MAX_ITEMS = 12
 _MAX_PR_AGE_DAYS = 30
 _MAX_CRON_ERROR_AGE_DAYS = 7
+_MAX_PROPOSAL_AGE_DAYS = 14
+_AUTO_DIAGNOSTIC_PROPOSAL_AGENTS = frozenset({
+    "retro-loop",
+    "knowledge-digest",
+    "skill-retro",
+    "agent-retro",
+})
 _ISO_TIMESTAMP = re.compile(
     r"\b20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?\b"
 )
@@ -251,13 +258,81 @@ def _default_log_reader(path: Path) -> str:
         return ""
 
 
-def _proposals(read: Callable[[], list[Proposal]] | None = None) -> list[InboxItem]:
+def _parse_proposal_timestamp(raw: str) -> datetime | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    normalized = text.replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)  # noqa: UP017
+    return parsed.astimezone(timezone.utc)  # noqa: UP017
+
+
+def _is_auto_diagnostic_proposal(p: Proposal, ref: str) -> bool:
+    if (p.agent or "").strip().lower() in _AUTO_DIAGNOSTIC_PROPOSAL_AGENTS:
+        return True
+    if (getattr(p, "source", "") or "").strip() in {"Learning", "Retro"}:
+        return True
+    return ref.startswith(("learning-topic://", "knowledge://", "skill-roi://", "retro://"))
+
+
+def _resolve_proposal_reference_now(
+    pending: list[Proposal],
+    *,
+    reader: Callable[[], list[Proposal]],
+    explicit_now: datetime | None,
+) -> datetime | None:
+    if explicit_now is not None:
+        return (
+            explicit_now.replace(tzinfo=timezone.utc)  # noqa: UP017
+            if explicit_now.tzinfo is None
+            else explicit_now.astimezone(timezone.utc)  # noqa: UP017
+        )
+    if reader is read_pending:
+        return datetime.now(timezone.utc)  # noqa: UP017
+    stamps = [
+        parsed
+        for p in pending
+        for raw in (getattr(p, "source_as_of", "") or "", getattr(p, "ts", "") or "")
+        if (parsed := _parse_proposal_timestamp(raw)) is not None
+    ]
+    return max(stamps) if stamps else None
+
+
+def _is_stale_pending_proposal(
+    p: Proposal,
+    ref: str,
+    *,
+    ref_now: datetime | None = None,
+) -> bool:
+    if getattr(p, "status", "pending") != "pending":
+        return False
+    if bool(getattr(p, "pinned", False)):
+        return False
+    if ref_now is None or not _is_auto_diagnostic_proposal(p, ref):
+        return False
+    stamp = _parse_proposal_timestamp(getattr(p, "source_as_of", "") or "") or _parse_proposal_timestamp(getattr(p, "ts", "") or "")
+    if stamp is None:
+        return False
+    return (ref_now - stamp) > timedelta(days=_MAX_PROPOSAL_AGE_DAYS)
+
+
+def _proposals(
+    read: Callable[[], list[Proposal]] | None = None,
+    *,
+    now: datetime | None = None,
+) -> list[InboxItem]:
     """类4 待决策: pending agent proposals awaiting user approval."""
     reader = read or read_pending
     try:
         pending = reader()
     except Exception:  # noqa: BLE001 - proposal source degrades independently
         return []
+    ref_now = _resolve_proposal_reference_now(pending, reader=reader, explicit_now=now)
     out = []
     for p in pending:
         if getattr(p, "scope", "personal") not in {"", "personal"}:
@@ -272,6 +347,8 @@ def _proposals(read: Callable[[], list[Proposal]] | None = None) -> list[InboxIt
             ref = f"learning-topic://{str(p.id).removeprefix('learning-')}"
         else:
             ref = f"proposal://{p.id}"
+        if _is_stale_pending_proposal(p, ref, ref_now=ref_now):
+            continue
         is_learning = (
             getattr(p, "source", "") == "Learning"
             or ref.startswith("learning-topic://")
@@ -301,11 +378,10 @@ def _retro_signals() -> list[InboxItem]:
             goal_id = str(row[goal_i])
             if str(row[status_i]).lower() in {"done", "completed", "complete"}:
                 continue
-            if (row[status_i] != "blocked"
-                    and (row[blocked_i] or 0) <= 0) or goal_id in seen_goals:
+            blocked_count = int(row[blocked_i] or 0)
+            if blocked_count <= 0 or goal_id in seen_goals:
                 continue
             seen_goals.add(goal_id)
-            blocked_count = row[blocked_i] or 0
             out.append(InboxItem(
                 f"GTT 阻塞：{goal_id}（{blocked_count} 项阻塞）",
                 "high", "卡顿", goal_id, "blocked", "Writer / Reviewer"))
@@ -473,6 +549,7 @@ def build_inbox(
     mail_db_path: Path | None = None,
     teams_db_path: Path | None = None,
     personal_only: bool = True,
+    now: datetime | None = None,
 ) -> list[InboxItem]:
     """Aggregate all buckets → one prioritized, BALANCED inbox list.
 
@@ -489,7 +566,7 @@ def build_inbox(
     raw: list[InboxItem] = []
     raw += _error_log_signals(log_reader)
     raw += _stalled_prs()
-    raw += _proposals(proposals_reader)
+    raw += _proposals(proposals_reader, now=now)
     raw += _mail_and_work_watch_signals(mail_db_path=mail_db_path, teams_db_path=teams_db_path)
     raw += _pending_issues()
     raw += _downgrade_finding(downgrade_usd if downgrade_usd is not None else 0.0)

@@ -453,3 +453,138 @@ def test_personal_only_filter_strips_bing_flightbook_and_maps_learning_four_doma
     assert l_act["status"] == "triage"
     assert l_act["controls"][0]["options"] == ["Approve", "Snooze 7d", "Done", "Dismiss"]
     assert by_id["linear-TIA-12"]["domain"] == "planned"
+
+
+@pytest.mark.unit
+def test_retro_signals_never_emits_zero_blocked_items(monkeypatch):
+    def run_query(name, params=None):
+        if name == "retro/gtt_scorecard":
+            return (
+                [
+                    ("goal-stale-blocked", "blocked", 0),
+                    ("goal-null-blocked", "blocked", None),
+                    ("goal-real-blocked", "blocked", 2),
+                ],
+                ["goal_id", "actual_status", "task_blocked_count"],
+            )
+        return ([], [])
+
+    monkeypatch.setattr(inbox_mod.serve, "run_query", run_query)
+    signals = inbox_mod._retro_signals()
+    titles = " | ".join(item.title for item in signals)
+    assert "0 项阻塞" not in titles
+    assert "goal-stale-blocked" not in titles
+    assert "goal-null-blocked" not in titles
+    assert "GTT 阻塞：goal-real-blocked（2 项阻塞）" in titles
+
+
+@pytest.mark.unit
+def test_proposals_ttl_filters_stale_auto_diagnostics_but_keeps_fresh_and_pinned(monkeypatch):
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 4, 8, 0, 0, tzinfo=timezone.utc)  # noqa: UP017
+    monkeypatch.setattr(inbox_mod.serve, "run_query", lambda *_a, **_k: ([], []))
+
+    proposals = [
+        Proposal(
+            "stale-retro-1",
+            "2026-11-10T00:00:00Z",
+            "retro-loop",
+            "24 天前陈旧复盘提案",
+            "stale",
+            "high",
+            "pending",
+            ref="retro://stale-retro-1",
+            source_as_of="2026-11-10",
+        ),
+        Proposal(
+            "stale-learning-1",
+            "2026-11-12T00:00:00Z",
+            "knowledge-digest",
+            "22 天前陈旧知识提案",
+            "stale learning",
+            "high",
+            "pending",
+            ref="learning-topic://stale-learning-1",
+            source="Learning",
+        ),
+        Proposal(
+            "pinned-retro-1",
+            "2026-11-01T00:00:00Z",
+            "retro-loop",
+            "人工置顶的长期提案",
+            "pinned",
+            "high",
+            "pending",
+            ref="retro://pinned-retro-1",
+            pinned=True,
+        ),
+        Proposal(
+            "fresh-retro-1",
+            "2026-11-28T00:00:00Z",
+            "retro-loop",
+            "6 天内新鲜复盘提案",
+            "fresh",
+            "high",
+            "pending",
+            ref="retro://fresh-retro-1",
+            source_as_of="2026-11-28",
+        ),
+        Proposal(
+            "fresh-learning-1",
+            "2026-12-01T00:00:00Z",
+            "knowledge-digest",
+            "3 天内新鲜学习提案",
+            "fresh learning",
+            "medium",
+            "pending",
+            ref="learning-topic://fresh-learning-1",
+            source="Learning",
+        ),
+    ]
+
+    items = build_inbox(
+        0.0,
+        proposals_reader=lambda: proposals,
+        log_reader=_no_logs,
+        now=now,
+    )
+    decisions = [it for it in items if it.bucket == "待决策"]
+    refs = [it.ref for it in decisions]
+    assert "retro://stale-retro-1" not in refs
+    assert "learning-topic://stale-learning-1" not in refs
+    assert refs == [
+        "retro://pinned-retro-1",
+        "retro://fresh-retro-1",
+        "learning-topic://fresh-learning-1",
+    ]
+
+
+@pytest.mark.unit
+def test_proposals_coerce_preserves_source_as_of_and_pinned(tmp_path):
+    import json
+
+    from L5_apps.digest.proposals import read_pending
+
+    proposals_file = tmp_path / "proposals.jsonl"
+    proposals_file.write_text(
+        json.dumps(
+            {
+                "id": "prop-meta-1",
+                "ts": "2026-11-01T00:00:00Z",
+                "agent": "retro-loop",
+                "title": "Pinned proposal",
+                "source_as_of": "2026-12-01",
+                "pinned": True,
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    loaded = read_pending(proposals_file)
+    assert len(loaded) == 1
+    assert loaded[0].source_as_of == "2026-12-01"
+    assert loaded[0].pinned is True
+
+
