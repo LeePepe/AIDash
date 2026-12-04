@@ -30,7 +30,7 @@ _BUNDLE_DATE_RE = re.compile(
     r"|(?P<y2>(?:19|20)\d{2})(?P<m2>0[1-9]|1[0-2])(?P<d2>0[1-9]|[12]\d|3[01])"
     r")(?!\d)"
 )
-_EVENT = re.compile(r"^\s*-\s*(?P<ts>\S+)\s*\|\s*EVT=(?P<evt>\S+)\s*\|\s*(?P<rest>.*)$")
+_EVENT = re.compile(r"^\s*-\s*`?(?P<ts>[^`|\s]+)`?\s*\|\s*EVT=(?P<evt>\S+)\s*\|\s*(?P<rest>.*)$")
 _KV = re.compile(r"(?P<key>[A-Za-z_]+)=(?P<value>.*?)(?=\s+[A-Za-z_]+=|$)")
 _HOME = re.compile(r"(?<![\w-])(?:/Users|/home)/[^/\s]+")
 
@@ -42,7 +42,8 @@ def _machine_id() -> str:
 def _normalize_iso(value: Any) -> Any:
     if not isinstance(value, str):
         return value
-    return re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", value)
+    cleaned = value.strip().strip("`")
+    return re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", cleaned)
 
 
 def _normalize_path(value: str) -> str:

@@ -169,10 +169,16 @@ def _clean_rows(source: str, device_id: str, alias: str) -> list[dict[str, Any]]
                     parts = _cst_parts(item.get("created_at"))
                     if not parts:
                         continue
-                    item["cache_read"] = item.get("cache_read_tokens")
-                    item["cache_write"] = item.get("cache_write_tokens")
                     model = item.get("copilot_usage_model") or item.get("model")
                     try:
+                        cache_read = int(item.get("cache_read_tokens") or 0)
+                        cache_write = int(item.get("cache_write_tokens") or 0)
+                        raw_input = int(item.get("input_tokens") or 0)
+                        uncached_input = max(0, raw_input - cache_read - cache_write)
+                        item["input_tokens"] = uncached_input
+                        item["cache_read"] = cache_read
+                        item["cache_write"] = cache_write
+                        item["total_tokens"] = uncached_input + int(item.get("output_tokens") or 0)
                         rows.append(_usage(device_id, alias, parts, "copilot", model, item))
                     except (TypeError, ValueError, OverflowError):
                         continue

@@ -828,11 +828,19 @@ def test_loop6a_streams_all_shards_and_respects_source_grain(tmp_path: Path) -> 
 def test_loop6a_jev_boundaries_and_missing_match_do_not_suppress(tmp_path: Path) -> None:
     mod, root, shared, vault = _telemetry_fixture(tmp_path)
     collected = mod.inspect_and_self_heal(aidata_home=root, shared_telemetry_dir=shared, vault_dir=vault, core_sources=("raven",), dry_run=True)
+    captured_questions = {}
+
     def decision(prob, route, match):
-        return {"answers": {"actionable_probability": {"noul": prob}, "delivery_route": {"choice": route}, "delivery_route_match": {"noul": match}}}
-    assert mod.evaluate_jev_decision(collected, jev_fn=lambda **_: decision(0.70, "ignore", 0.50))["actionable"] is False
-    assert mod.evaluate_jev_decision(collected, jev_fn=lambda **_: decision(0.70, "ignore", None))["actionable"] is True
-    assert mod.evaluate_jev_decision(collected, jev_fn=lambda **_: decision(0.71, "autopilot_trigger", 0.90))["route"] == "autopilot_trigger"
+        def _fn(**kwargs):
+            captured_questions.update(kwargs.get("questions") or {})
+            return {"answers": {"actionable_probability": {"noul": prob}, "delivery_route": {"choice": route}, "delivery_route_match": {"noul": match}}}
+        return _fn
+
+    assert mod.evaluate_jev_decision(collected, jev_fn=decision(0.70, "ignore", 0.50))["actionable"] is False
+    assert set(captured_questions["delivery_route"]["criteria"]) == {"dual_zone_issue", "autopilot_trigger", "ignore"}
+    assert len(captured_questions["urgency_score"]["criteria"]) == 4
+    assert mod.evaluate_jev_decision(collected, jev_fn=decision(0.70, "ignore", None))["actionable"] is True
+    assert mod.evaluate_jev_decision(collected, jev_fn=decision(0.71, "autopilot_trigger", 0.90))["route"] == "autopilot_trigger"
     assert mod.evaluate_jev_decision(collected, jev_fn=lambda **_: None)["actionable"] is True
 
 

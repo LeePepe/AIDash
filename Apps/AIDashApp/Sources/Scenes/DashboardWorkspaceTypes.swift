@@ -709,9 +709,10 @@ public struct TrendDataPoint: Codable, Sendable, Equatable, Identifiable {
             var dayOrder: [String] = []
             var grouped: [String: [DashboardCLIFilter: DailyAggregate]] = [:]
             for pt in raw {
-                let dayKey = pt.bucketLabel.count >= 10
-                    ? String(pt.bucketLabel.prefix(10).suffix(5))
-                    : pt.bucketLabel
+                let normalizedLabel = pt.bucketLabel.replacingOccurrences(of: "T", with: " ")
+                let dayKey = normalizedLabel.count >= 10
+                    ? String(normalizedLabel.prefix(10).suffix(5))
+                    : normalizedLabel
                 if grouped[dayKey] == nil { dayOrder.append(dayKey) }
                 var cliMap = grouped[dayKey, default: [:]]
                 let prev = cliMap[pt.cliFilter] ?? DailyAggregate()

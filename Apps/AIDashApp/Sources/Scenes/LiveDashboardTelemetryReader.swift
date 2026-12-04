@@ -2156,6 +2156,41 @@ public struct RealQuotaSnapshot: Sendable, Equatable {
     }
 }
 
+public actor DashboardBackgroundTelemetryActor {
+    public static let shared = DashboardBackgroundTelemetryActor()
+    private var cachedKimiKey: String?
+    private var cachedKimiStats: LiveDashboardTelemetryReader.KimiTelemetryStats?
+
+    public func computeMenuBarTelemetry(
+        forDate dateString: String,
+        fallbackUsage: CLITokenUsageSnapshot,
+        timeZone: TimeZone = .current
+    ) -> (entries: [CLICostQuotaEntry], trends: [TrendDataPoint])? {
+        guard LiveDashboardTelemetryReader.isLiveEnvironment else { return nil }
+        let home = LiveMenuBarSystemStatusProvider.realUserHomeDirectoryURL()
+        return LiveDashboardTelemetryReader.computeMenuBarDatasetOffMain(
+            forDate: dateString,
+            homeURL: home,
+            fallbackUsage: fallbackUsage,
+            cachedKimiKey: &cachedKimiKey,
+            cachedKimiStats: &cachedKimiStats,
+            timeZone: timeZone
+        )
+    }
+}
+
+@MainActor
+public final class DashboardTelemetryMainActorCache {
+    public static var cachedTopicCatalogKey: String?
+    public static var cachedTopicCatalog: [DashboardTopic]?
+    public static var cachedKimiKey: String?
+    public static var cachedKimiStats: LiveDashboardTelemetryReader.KimiTelemetryStats?
+    public static var cachedMagpieRankingKey: String?
+    public static var cachedMagpieRankingRows: [AgentRankingRow]?
+    public static var cachedLiveEfficiencyKey: String?
+    public static var cachedLiveEfficiencySummary: LiveDashboardTelemetryReader.LiveEfficiencySummary?
+}
+
 @MainActor
 // swiftlint:disable:next type_body_length
 public enum LiveDashboardTelemetryReader {
@@ -2239,27 +2274,26 @@ public enum LiveDashboardTelemetryReader {
         }
     }
 
-    public static var isLiveEnvironment: Bool {
+    nonisolated public static var isLiveEnvironment: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
             && ProcessInfo.processInfo.environment["XCTestBundlePath"] == nil
     }
 
-    private static var cachedTopicCatalogKey: String?
-    private static var cachedTopicCatalog: [DashboardTopic]?
-
+    @MainActor
     public static func loadTopicCatalog(
         homeURL: URL? = nil,
         dataReader: TopicMapDataReader? = nil
     ) -> [DashboardTopic] {
         let home = homeURL ?? LiveMenuBarSystemStatusProvider.realUserHomeDirectoryURL()
         let candidates = [
-            URL(fileURLWithPath: "/Users/tianpli/.agents/skills/personal-m2-assistant/references/m2-domain-map.json"),
+            home.appendingPathComponent(".agents/skills/personal-m2-assistant/references/m2-domain-map.json"),
             home.appendingPathComponent("Development/user-skills/skills/personal-m2-assistant/references/m2-domain-map.json"),
-            URL(fileURLWithPath: "/Users/tianpli/Development/user-skills/skills/personal-m2-assistant/references/m2-domain-map.json")
+            home.appendingPathComponent(".copilot/skills/personal-m2-assistant/references/m2-domain-map.json")
         ]
         if dataReader == nil {
             let cacheKey = candidates.map(fileCacheSignature(for:)).joined(separator: "|")
-            if cachedTopicCatalogKey == cacheKey, let cached = cachedTopicCatalog {
+            if DashboardTelemetryMainActorCache.cachedTopicCatalogKey == cacheKey,
+               let cached = DashboardTelemetryMainActorCache.cachedTopicCatalog {
                 return cached
             }
             let read: TopicMapDataReader = { try? Data(contentsOf: $0) }
@@ -2275,13 +2309,13 @@ public enum LiveDashboardTelemetryReader {
                     }
                 }
                 if !topics.isEmpty {
-                    cachedTopicCatalogKey = cacheKey
-                    cachedTopicCatalog = topics
+                    DashboardTelemetryMainActorCache.cachedTopicCatalogKey = cacheKey
+                    DashboardTelemetryMainActorCache.cachedTopicCatalog = topics
                     return topics
                 }
             }
-            cachedTopicCatalogKey = cacheKey
-            cachedTopicCatalog = DashboardTopicCatalog.builtInTopics
+            DashboardTelemetryMainActorCache.cachedTopicCatalogKey = cacheKey
+            DashboardTelemetryMainActorCache.cachedTopicCatalog = DashboardTopicCatalog.builtInTopics
             return DashboardTopicCatalog.builtInTopics
         }
         let read = dataReader ?? { try? Data(contentsOf: $0) }
@@ -2393,6 +2427,77 @@ public enum LiveDashboardTelemetryReader {
         return loadDataset(forDate: dateString, homeURL: home, fallbackUsage: fallbackUsage, timeZone: timeZone)
     }
 
+    nonisolated internal static func computeMenuBarDatasetOffMain(
+        forDate dateString: String,
+        homeURL: URL,
+        fallbackUsage: CLITokenUsageSnapshot,
+        cachedKimiKey: inout String?,
+        cachedKimiStats: inout KimiTelemetryStats?,
+        includeSystemBinaries: Bool = isLiveEnvironment,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> (entries: [CLICostQuotaEntry], trends: [TrendDataPoint])? {
+        let ravenURL = homeURL.appendingPathComponent("Library/Application Support/raven/raven.db")
+        let copilotURL = homeURL.appendingPathComponent(".copilot/session-store.db")
+        let warehouseURL = homeURL.appendingPathComponent("Development/AIDash/aidata/L3_merge/warehouse.db")
+        let quotasURL = homeURL.appendingPathComponent(".config/magpie/quotas.json")
+        let claudeQuotaURL = homeURL.appendingPathComponent(".config/claude/gtt-weekly-remaining-pct.json")
+        let kimiUsagesURL = homeURL.appendingPathComponent(".kimi-code/usages.json")
+
+        let hasAnyDatabase = FileManager.default.fileExists(atPath: ravenURL.path)
+            || FileManager.default.fileExists(atPath: copilotURL.path)
+            || FileManager.default.fileExists(atPath: warehouseURL.path)
+            || FileManager.default.fileExists(atPath: quotasURL.path)
+            || FileManager.default.fileExists(atPath: homeURL.appendingPathComponent(".kimi-code").path)
+            || FileManager.default.fileExists(atPath: homeURL.appendingPathComponent(".grok").path)
+        guard hasAnyDatabase else { return nil }
+
+        let quotas = readQuotas(
+            magpieQuotasURL: quotasURL,
+            claudeFallbackURL: claudeQuotaURL,
+            kimiUsagesURL: kimiUsagesURL,
+            fallbackUsage: fallbackUsage,
+            now: now
+        )
+        let codexStats = queryRavenCLIStats(dbURL: ravenURL, clientPrefix: "codex", dateString: dateString, timeZone: timeZone)
+        let copilotSessionStats = queryCopilotSessionStats(dbURL: copilotURL, dateString: dateString, timeZone: timeZone)
+        let copilotRavenStats = queryRavenCLIStats(dbURL: ravenURL, clientPrefix: "magpie", dateString: dateString, timeZone: timeZone)
+        let claudeRavenStats = queryRavenCLIStats(dbURL: ravenURL, clientPrefix: "claude", dateString: dateString, timeZone: timeZone)
+        let claudeWarehouseStats = queryWarehouseClaudeStats(dbURL: warehouseURL, dateString: dateString, timeZone: timeZone)
+        let deviceTokenStats = queryDeviceTokenStats(dbURL: warehouseURL, dateString: dateString)
+        let kimiStats = computeKimiStats(
+            homeURL: homeURL,
+            dateString: dateString,
+            timeZone: timeZone,
+            cachedKey: &cachedKimiKey,
+            cachedStats: &cachedKimiStats
+        )
+        let grokStats = queryGrokStats(homeURL: homeURL, ravenURL: ravenURL, dateString: dateString, timeZone: timeZone)
+        let deepseekStats = queryRavenCLIStats(dbURL: ravenURL, clientPrefix: "deepseek", dateString: dateString, timeZone: timeZone)
+
+        let entries = buildCLIEntries(
+            homeURL: homeURL,
+            includeSystemBinaries: includeSystemBinaries,
+            now: now,
+            quotas: quotas,
+            codexStats: codexStats,
+            copilotSessionStats: copilotSessionStats,
+            copilotRavenStats: copilotRavenStats,
+            claudeRavenStats: claudeRavenStats,
+            claudeWarehouseStats: claudeWarehouseStats,
+            kimiStats: kimiStats,
+            deviceTokenStats: deviceTokenStats,
+            grokStats: grokStats,
+            deepseekStats: deepseekStats
+        )
+        let trends = querySevenDayTrends(
+            ravenURL: ravenURL, copilotURL: copilotURL, warehouseURL: warehouseURL, dateString: dateString,
+            kimiDailyBuckets: kimiStats.dailyBuckets, grokDailyBuckets: grokStats.dailyBuckets,
+            fallbackEntries: entries, timeZone: timeZone
+        )
+        return (entries, trends)
+    }
+
     public typealias ScheduledPulseLaunchctl = @MainActor ([String]) -> LaunchdAgentInstaller.LaunchctlResult
     public typealias ScheduledJobFileReader = @MainActor (URL) -> Data?
 
@@ -2400,6 +2505,7 @@ public enum LiveDashboardTelemetryReader {
         LaunchdAgentInstaller.runLaunchctl(args)
     }
 
+    @MainActor
     public static func loadScheduledPulseSnapshot(
         now: Date = Date(),
         statuses: [ScheduledJobStatus]? = nil,
@@ -2554,6 +2660,7 @@ public enum LiveDashboardTelemetryReader {
         return homeURL.appendingPathComponent(".aidash/icloud-mirror", isDirectory: true)
     }
 
+    @MainActor
     public static func selectFresherArtifactData(
         localURL: URL,
         iCloudURL: URL,
@@ -2595,6 +2702,7 @@ public enum LiveDashboardTelemetryReader {
         }
     }
 
+    @MainActor
     public static func loadScheduledJobFrameworkSnapshot(
         now: Date = Date(),
         fileReader: ScheduledJobFileReader? = nil,
@@ -2674,6 +2782,7 @@ public enum LiveDashboardTelemetryReader {
         return decoder
     }
 
+    @MainActor
     private static func readState(
         from url: URL,
         iCloudURL: URL,
@@ -2687,6 +2796,7 @@ public enum LiveDashboardTelemetryReader {
         return state
     }
 
+    @MainActor
     private static func readActions(
         from url: URL,
         iCloudURL: URL,
@@ -2770,6 +2880,7 @@ public enum LiveDashboardTelemetryReader {
         }
     }
 
+    @MainActor
     public static func loadDataset(
         forDate dateString: String,
         homeURL: URL,
@@ -2835,7 +2946,7 @@ public enum LiveDashboardTelemetryReader {
         return (entries, rankings, trends)
     }
 
-    public static func isCLIInstalled(
+    nonisolated public static func isCLIInstalled(
         _ cli: AgentCLIKind,
         homeURL: URL,
         includeSystemBinaries: Bool = isLiveEnvironment
@@ -2900,7 +3011,7 @@ public enum LiveDashboardTelemetryReader {
         return candidatePaths.contains { fm.fileExists(atPath: $0.path) }
     }
 
-    public static func detectClaudeAuthState(
+    nonisolated public static func detectClaudeAuthState(
         homeURL: URL,
         quotas: RealQuotaSnapshot,
         now: Date = Date()
@@ -2936,7 +3047,7 @@ public enum LiveDashboardTelemetryReader {
         return .notLoggedIn(loginCommand: "claude login")
     }
 
-    public static func detectKimiAuthState(
+    nonisolated public static func detectKimiAuthState(
         homeURL: URL,
         kimiStats: KimiTelemetryStats,
         now: Date = Date()
@@ -2970,7 +3081,7 @@ public enum LiveDashboardTelemetryReader {
         return .authenticated
     }
 
-    public static func detectGrokAuthState(
+    nonisolated public static func detectGrokAuthState(
         homeURL: URL,
         quotas: RealQuotaSnapshot,
         now: Date = Date()
@@ -3017,7 +3128,7 @@ public enum LiveDashboardTelemetryReader {
     }
 
     // swiftlint:disable:next function_parameter_count
-    private static func buildCLIEntries(
+    nonisolated private static func buildCLIEntries(
         homeURL: URL,
         includeSystemBinaries: Bool,
         now: Date,
@@ -3034,98 +3145,115 @@ public enum LiveDashboardTelemetryReader {
     ) -> [CLICostQuotaEntry] {
         let weeklyQuotaLabel = DashboardL10n.tr("dashboard.quota.weekly_label", "7d Quota")
         let claudeQuotaLabel = DashboardL10n.tr("dashboard.quota.claude_7d_label", "Pro 7d Quota")
-        let mergedCodex = deviceTokenStats.byCLI[.codex] ?? codexStats
-        let mergedCopilot = deviceTokenStats.byCLI[.copilot] ?? (copilotSessionStats.dayRuns == 0 && copilotRavenStats.dayRuns > 0 ? copilotRavenStats : copilotSessionStats)
-        let mergedClaude = deviceTokenStats.byCLI[.claude] ?? CLIWindowStats(
-            dayRuns: claudeRavenStats.dayRuns + claudeWarehouseStats.dayRuns,
-            dayIn: claudeRavenStats.dayIn + claudeWarehouseStats.dayIn,
-            dayOut: claudeRavenStats.dayOut + claudeWarehouseStats.dayOut,
-            dayCache: claudeRavenStats.dayCache + claudeWarehouseStats.dayCache,
-            weekIn: claudeRavenStats.weekIn + claudeWarehouseStats.weekIn,
-            weekOut: claudeRavenStats.weekOut + claudeWarehouseStats.weekOut,
-            weekCache: claudeRavenStats.weekCache + claudeWarehouseStats.weekCache,
-            modelsSummary: claudeRavenStats.modelsSummary
-        )
+        let mergedCodex = mergeIntradayWithDeviceStats(local: codexStats, deviceTokenStats: deviceTokenStats, cli: .codex)
+        let mergedCopilot = mergeCopilotStats(session: copilotSessionStats, raven: copilotRavenStats, deviceTokenStats: deviceTokenStats)
+        let mergedClaude = mergeClaudeStats(raven: claudeRavenStats, warehouse: claudeWarehouseStats, deviceTokenStats: deviceTokenStats)
         let emptyStats = CLIWindowStats()
         var entries: [CLICostQuotaEntry] = []
-
         if isCLIInstalled(.claude, homeURL: homeURL, includeSystemBinaries: includeSystemBinaries) {
             entries.append(makeClaudeEntry(homeURL: homeURL, now: now, quotas: quotas, claudeRavenStats: mergedClaude, claudeWarehouseStats: emptyStats, claudeQuotaLabel: claudeQuotaLabel, deviceContributions: deviceTokenStats.contributions[.claude] ?? []))
         }
-
         if isCLIInstalled(.codex, homeURL: homeURL, includeSystemBinaries: includeSystemBinaries) {
             entries.append(makeCodexEntry(homeURL: homeURL, quotas: quotas, codexStats: mergedCodex, weeklyQuotaLabel: weeklyQuotaLabel, deviceContributions: deviceTokenStats.contributions[.codex] ?? []))
         }
-
         if isCLIInstalled(.kimi, homeURL: homeURL, includeSystemBinaries: includeSystemBinaries) {
-            let kimiAuth = detectKimiAuthState(homeURL: homeURL, kimiStats: kimiStats, now: now)
-            let isExhausted = (kimiAuth.badgeTitle == DashboardL10n.tr("dashboard.auth.badge_quota_exhausted", "Quota Exhausted"))
-            let isAuthenticated = (kimiAuth == .authenticated)
-            let kimi7dQuota: Double? = isExhausted ? 1.0 : (isAuthenticated ? (quotas.kimiSevenDayUsedFraction ?? 0.0) : nil)
-            let kimi5hQuota: Double? = isAuthenticated ? quotas.kimiFiveHourUsedFraction : nil
-            entries.append(
-                CLICostQuotaEntry(
-                    id: "cli-kimi", cliFilter: .kimi, displayName: "Kimi CLI", modelTag: "Kimi Code (5h / 7d)",
-                    todayCostUSD: 0.0, periodCostUSD: 0.0, quotaLimitUSD: 100.0,
-                    activeTokens: kimiStats.dayTokens, cacheTokens: 0, interactionCount: kimiStats.dayRuns,
-                    isAvailable: true, quotaUsedOverride: kimi7dQuota,
-                    quotaLabel: (isAuthenticated || isExhausted) ? weeklyQuotaLabel : nil,
-                    periodTotalTokens: kimiStats.weekTokens,
-                    secondaryQuotaUsed: kimi5hQuota,
-                    secondaryQuotaLabel: kimi5hQuota != nil ? "5h" : nil,
-                    quotaResetText: isAuthenticated ? quotas.kimiResetText : nil,
-                    authState: kimiAuth,
-                    deviceContributions: deviceTokenStats.contributions[.kimi] ?? []
-                )
-            )
+            entries.append(makeKimiEntry(homeURL: homeURL, now: now, quotas: quotas, kimiStats: kimiStats, weeklyQuotaLabel: weeklyQuotaLabel, deviceContributions: deviceTokenStats.contributions[.kimi] ?? []))
         }
-
         if isCLIInstalled(.copilot, homeURL: homeURL, includeSystemBinaries: includeSystemBinaries) {
             entries.append(makeCopilotEntry(homeURL: homeURL, copilotSessionStats: mergedCopilot, copilotRavenStats: emptyStats, deviceContributions: deviceTokenStats.contributions[.copilot] ?? []))
         }
-
         if isCLIInstalled(.grok, homeURL: homeURL, includeSystemBinaries: includeSystemBinaries) {
-            let grokAuth = detectGrokAuthState(homeURL: homeURL, quotas: quotas, now: now)
-            let grokQuota = grokAuth == .authenticated ? quotas.grokSevenDayUsedFraction : nil
-            entries.append(
-                CLICostQuotaEntry(
-                    id: "cli-grok", cliFilter: .grok, displayName: "Grok CLI",
-                    modelTag: grokStats.modelsSummary.isEmpty ? "grok-4.7-build" : grokStats.modelsSummary,
-                    todayCostUSD: grokStats.dayCostUSD, periodCostUSD: grokStats.weekCostUSD, quotaLimitUSD: 100.0,
-                    activeTokens: grokStats.dayActiveTokens, cacheTokens: grokStats.dayCacheTokens, interactionCount: grokStats.dayRuns,
-                    isAvailable: true, quotaUsedOverride: grokQuota,
-                    quotaLabel: grokQuota != nil ? weeklyQuotaLabel : nil,
-                    periodTotalTokens: grokStats.weekTotalTokens,
-                    quotaResetText: grokAuth == .authenticated ? quotas.grokResetText : nil,
-                    authState: grokAuth
-                )
-            )
+            entries.append(makeGrokEntry(homeURL: homeURL, now: now, quotas: quotas, grokStats: grokStats, weeklyQuotaLabel: weeklyQuotaLabel))
         }
-
         if isCLIInstalled(.deepseek, homeURL: homeURL, includeSystemBinaries: includeSystemBinaries) {
-            let hasDeepSeekConfig = FileManager.default.fileExists(atPath: homeURL.appendingPathComponent(".deepseek/config.json").path)
-                || FileManager.default.fileExists(atPath: homeURL.appendingPathComponent(".deepseek/config.toml").path)
-                || FileManager.default.fileExists(atPath: homeURL.appendingPathComponent(".deepseek/auth.json").path)
-                || (deepseekStats.weekIn + deepseekStats.weekOut) > 0
-            let deepseekAuth: CLIAuthState = hasDeepSeekConfig ? .authenticated : .notLoggedIn(loginCommand: "deepseek login")
-            entries.append(
-                CLICostQuotaEntry(
-                    id: "cli-deepseek", cliFilter: .deepseek, displayName: "DeepSeek CLI",
-                    modelTag: deepseekStats.modelsSummary.isEmpty ? "deepseek-chat / reasoner" : deepseekStats.modelsSummary,
-                    todayCostUSD: 0.0, periodCostUSD: 0.0, quotaLimitUSD: 100.0,
-                    activeTokens: deepseekStats.dayIn + deepseekStats.dayOut, cacheTokens: deepseekStats.dayCache,
-                    interactionCount: deepseekStats.dayRuns,
-                    isAvailable: true, quotaUsedOverride: nil, quotaLabel: nil,
-                    periodTotalTokens: deepseekStats.weekIn + deepseekStats.weekOut + deepseekStats.weekCache,
-                    authState: deepseekAuth
-                )
-            )
+            entries.append(makeDeepSeekEntry(homeURL: homeURL, deepseekStats: deepseekStats))
         }
-
         return entries
     }
 
-    private static func makeClaudeEntry(
+    nonisolated private static func mergeCopilotStats(
+        session: CLIWindowStats, raven: CLIWindowStats, deviceTokenStats: DeviceTokenStats
+    ) -> CLIWindowStats {
+        let local = session.dayRuns == 0 && raven.dayRuns > 0
+            ? raven
+            : CLIWindowStats(
+                dayRuns: session.dayRuns, dayIn: session.dayIn, dayOut: session.dayOut, dayCache: session.dayCache,
+                weekIn: max(session.weekIn, raven.weekIn), weekOut: max(session.weekOut, raven.weekOut), weekCache: max(session.weekCache, raven.weekCache),
+                modelsSummary: session.modelsSummary.isEmpty ? raven.modelsSummary : session.modelsSummary
+            )
+        return mergeIntradayWithDeviceStats(local: local, deviceTokenStats: deviceTokenStats, cli: .copilot)
+    }
+
+    nonisolated private static func mergeClaudeStats(
+        raven: CLIWindowStats, warehouse: CLIWindowStats, deviceTokenStats: DeviceTokenStats
+    ) -> CLIWindowStats {
+        let local = CLIWindowStats(
+            dayRuns: raven.dayRuns + warehouse.dayRuns, dayIn: raven.dayIn + warehouse.dayIn,
+            dayOut: raven.dayOut + warehouse.dayOut, dayCache: raven.dayCache + warehouse.dayCache,
+            weekIn: raven.weekIn + warehouse.weekIn, weekOut: raven.weekOut + warehouse.weekOut,
+            weekCache: raven.weekCache + warehouse.weekCache, modelsSummary: raven.modelsSummary
+        )
+        return mergeIntradayWithDeviceStats(local: local, deviceTokenStats: deviceTokenStats, cli: .claude)
+    }
+
+    nonisolated private static func makeKimiEntry(
+        homeURL: URL, now: Date, quotas: RealQuotaSnapshot, kimiStats: KimiTelemetryStats,
+        weeklyQuotaLabel: String, deviceContributions: [DeviceTokenContribution]
+    ) -> CLICostQuotaEntry {
+        let kimiAuth = detectKimiAuthState(homeURL: homeURL, kimiStats: kimiStats, now: now)
+        let isExhausted = (kimiAuth.badgeTitle == DashboardL10n.tr("dashboard.auth.badge_quota_exhausted", "Quota Exhausted"))
+        let isAuthenticated = (kimiAuth == .authenticated)
+        let kimi7dQuota: Double? = isExhausted ? 1.0 : (isAuthenticated ? (quotas.kimiSevenDayUsedFraction ?? 0.0) : nil)
+        let kimi5hQuota: Double? = isAuthenticated ? quotas.kimiFiveHourUsedFraction : nil
+        return CLICostQuotaEntry(
+            id: "cli-kimi", cliFilter: .kimi, displayName: "Kimi CLI", modelTag: "Kimi Code (5h / 7d)",
+            todayCostUSD: 0.0, periodCostUSD: 0.0, quotaLimitUSD: 100.0,
+            activeTokens: kimiStats.dayTokens, cacheTokens: 0, interactionCount: kimiStats.dayRuns,
+            isAvailable: true, quotaUsedOverride: kimi7dQuota,
+            quotaLabel: (isAuthenticated || isExhausted) ? weeklyQuotaLabel : nil,
+            periodTotalTokens: kimiStats.weekTokens, secondaryQuotaUsed: kimi5hQuota,
+            secondaryQuotaLabel: kimi5hQuota != nil ? "5h" : nil,
+            quotaResetText: isAuthenticated ? quotas.kimiResetText : nil,
+            authState: kimiAuth, deviceContributions: deviceContributions
+        )
+    }
+
+    nonisolated private static func makeGrokEntry(
+        homeURL: URL, now: Date, quotas: RealQuotaSnapshot, grokStats: GrokTelemetryStats, weeklyQuotaLabel: String
+    ) -> CLICostQuotaEntry {
+        let grokAuth = detectGrokAuthState(homeURL: homeURL, quotas: quotas, now: now)
+        let grokQuota = grokAuth == .authenticated ? quotas.grokSevenDayUsedFraction : nil
+        return CLICostQuotaEntry(
+            id: "cli-grok", cliFilter: .grok, displayName: "Grok CLI",
+            modelTag: grokStats.modelsSummary.isEmpty ? "grok-4.7-build" : grokStats.modelsSummary,
+            todayCostUSD: grokStats.dayCostUSD, periodCostUSD: grokStats.weekCostUSD, quotaLimitUSD: 100.0,
+            activeTokens: grokStats.dayActiveTokens, cacheTokens: grokStats.dayCacheTokens, interactionCount: grokStats.dayRuns,
+            isAvailable: true, quotaUsedOverride: grokQuota,
+            quotaLabel: grokQuota != nil ? weeklyQuotaLabel : nil,
+            periodTotalTokens: grokStats.weekTotalTokens,
+            quotaResetText: grokAuth == .authenticated ? quotas.grokResetText : nil,
+            authState: grokAuth
+        )
+    }
+
+    nonisolated private static func makeDeepSeekEntry(homeURL: URL, deepseekStats: CLIWindowStats) -> CLICostQuotaEntry {
+        let hasDeepSeekConfig = FileManager.default.fileExists(atPath: homeURL.appendingPathComponent(".deepseek/config.json").path)
+            || FileManager.default.fileExists(atPath: homeURL.appendingPathComponent(".deepseek/config.toml").path)
+            || FileManager.default.fileExists(atPath: homeURL.appendingPathComponent(".deepseek/auth.json").path)
+            || (deepseekStats.weekIn + deepseekStats.weekOut) > 0
+        let deepseekAuth: CLIAuthState = hasDeepSeekConfig ? .authenticated : .notLoggedIn(loginCommand: "deepseek login")
+        return CLICostQuotaEntry(
+            id: "cli-deepseek", cliFilter: .deepseek, displayName: "DeepSeek CLI",
+            modelTag: deepseekStats.modelsSummary.isEmpty ? "deepseek-chat / reasoner" : deepseekStats.modelsSummary,
+            todayCostUSD: 0.0, periodCostUSD: 0.0, quotaLimitUSD: 100.0,
+            activeTokens: deepseekStats.dayIn + deepseekStats.dayOut, cacheTokens: deepseekStats.dayCache,
+            interactionCount: deepseekStats.dayRuns, isAvailable: true, quotaUsedOverride: nil, quotaLabel: nil,
+            periodTotalTokens: deepseekStats.weekIn + deepseekStats.weekOut + deepseekStats.weekCache,
+            authState: deepseekAuth
+        )
+    }
+
+    nonisolated private static func makeClaudeEntry(
         homeURL: URL, now: Date, quotas: RealQuotaSnapshot,
         claudeRavenStats: CLIWindowStats, claudeWarehouseStats: CLIWindowStats, claudeQuotaLabel: String,
         deviceContributions: [DeviceTokenContribution] = []
@@ -3156,7 +3284,7 @@ public enum LiveDashboardTelemetryReader {
         )
     }
 
-    private static func makeCodexEntry(
+    nonisolated private static func makeCodexEntry(
         homeURL: URL, quotas: RealQuotaSnapshot, codexStats: CLIWindowStats, weeklyQuotaLabel: String,
         deviceContributions: [DeviceTokenContribution] = []
     ) -> CLICostQuotaEntry {
@@ -3179,7 +3307,7 @@ public enum LiveDashboardTelemetryReader {
         )
     }
 
-    private static func makeCopilotEntry(
+    nonisolated private static func makeCopilotEntry(
         homeURL: URL, copilotSessionStats: CLIWindowStats, copilotRavenStats: CLIWindowStats,
         deviceContributions: [DeviceTokenContribution] = []
     ) -> CLICostQuotaEntry {
@@ -3208,13 +3336,40 @@ public enum LiveDashboardTelemetryReader {
         )
     }
 
-    private static func computeCostUSD(input: UInt64, output: UInt64, cache: UInt64, inRate: Double, outRate: Double, cacheRate: Double) -> Double {
+    nonisolated private static func computeCostUSD(input: UInt64, output: UInt64, cache: UInt64, inRate: Double, outRate: Double, cacheRate: Double) -> Double {
         (Double(input) / 1_000_000.0) * inRate + (Double(output) / 1_000_000.0) * outRate + (Double(cache) / 1_000_000.0) * cacheRate
+    }
+
+    nonisolated internal static func mergeIntradayWithDeviceStats(
+        local: CLIWindowStats,
+        deviceTokenStats: DeviceTokenStats,
+        cli: DashboardCLIFilter
+    ) -> CLIWindowStats {
+        guard let warehouseAll = deviceTokenStats.byCLI[cli] else { return local }
+        let localWarehouse = deviceTokenStats.localByCLI[cli] ?? CLIWindowStats()
+        let remote = deviceTokenStats.remoteByCLI[cli] ?? CLIWindowStats()
+        let freshLocalDayRuns = max(local.dayRuns, localWarehouse.dayRuns)
+        let freshLocalDayIn = max(local.dayIn, localWarehouse.dayIn)
+        let freshLocalDayOut = max(local.dayOut, localWarehouse.dayOut)
+        let freshLocalDayCache = max(local.dayCache, localWarehouse.dayCache)
+        let freshLocalWeekIn = max(local.weekIn, localWarehouse.weekIn, freshLocalDayIn)
+        let freshLocalWeekOut = max(local.weekOut, localWarehouse.weekOut, freshLocalDayOut)
+        let freshLocalWeekCache = max(local.weekCache, localWarehouse.weekCache, freshLocalDayCache)
+        return CLIWindowStats(
+            dayRuns: max(warehouseAll.dayRuns, freshLocalDayRuns + remote.dayRuns),
+            dayIn: max(warehouseAll.dayIn, freshLocalDayIn + remote.dayIn),
+            dayOut: max(warehouseAll.dayOut, freshLocalDayOut + remote.dayOut),
+            dayCache: max(warehouseAll.dayCache, freshLocalDayCache + remote.dayCache),
+            weekIn: max(warehouseAll.weekIn, freshLocalWeekIn + remote.weekIn),
+            weekOut: max(warehouseAll.weekOut, freshLocalWeekOut + remote.weekOut),
+            weekCache: max(warehouseAll.weekCache, freshLocalWeekCache + remote.weekCache),
+            modelsSummary: local.modelsSummary.isEmpty ? warehouseAll.modelsSummary : local.modelsSummary
+        )
     }
 }
 
 extension LiveDashboardTelemetryReader {
-    public static func readQuotas(
+    nonisolated public static func readQuotas(
         magpieQuotasURL: URL,
         claudeFallbackURL: URL,
         kimiUsagesURL: URL? = nil,
@@ -3283,7 +3438,7 @@ extension LiveDashboardTelemetryReader {
         )
     }
 
-    private static func parseKimiUsagesFile(
+    nonisolated private static func parseKimiUsagesFile(
         url: URL
     ) -> (sevenDay: Double?, fiveHour: Double?, resetText: String?)? {
         guard let data = try? Data(contentsOf: url),
@@ -3324,7 +3479,7 @@ extension LiveDashboardTelemetryReader {
         return (sevenDay, fiveHour, resetText)
     }
 
-    private static func formatResetTimestamp(_ raw: String) -> String? {
+    nonisolated private static func formatResetTimestamp(_ raw: String) -> String? {
         guard !raw.isEmpty else { return nil }
         if raw.count >= 16 {
             let monthDay = String(raw.dropFirst(5).prefix(5))
@@ -3334,14 +3489,14 @@ extension LiveDashboardTelemetryReader {
         return raw
     }
 
-    private static func extractWindows(from rawEntry: Any) -> [[String: Any]] {
+    nonisolated private static func extractWindows(from rawEntry: Any) -> [[String: Any]] {
         guard let entry = rawEntry as? [String: Any],
               let quota = entry["quota"] as? [String: Any],
               let windows = quota["windows"] as? [[String: Any]] else { return [] }
         return windows
     }
 
-    private static func extractReadAtDate(from rawEntry: Any) -> Date? {
+    nonisolated private static func extractReadAtDate(from rawEntry: Any) -> Date? {
         guard let entry = rawEntry as? [String: Any] else { return nil }
         let quota = entry["quota"] as? [String: Any]
         if let raw = (quota?["readAt"] as? String) ?? (entry["at"] as? String) {
@@ -3350,7 +3505,7 @@ extension LiveDashboardTelemetryReader {
         return nil
     }
 
-    internal static func parseISO8601Date(_ raw: String) -> Date? {
+    nonisolated internal static func parseISO8601Date(_ raw: String) -> Date? {
         let frac = ISO8601DateFormatter()
         frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let d = frac.date(from: raw) { return d }
@@ -3359,12 +3514,12 @@ extension LiveDashboardTelemetryReader {
         return std.date(from: raw)
     }
 
-    internal static func localDateString(from raw: String, timeZone: TimeZone = .current) -> String? {
+    nonisolated internal static func localDateString(from raw: String, timeZone: TimeZone = .current) -> String? {
         guard let date = parseISO8601Date(raw) else { return nil }
         return localDateString(from: date, timeZone: timeZone)
     }
 
-    internal static func localDateString(from date: Date, timeZone: TimeZone = .current) -> String {
+    nonisolated internal static func localDateString(from date: Date, timeZone: TimeZone = .current) -> String {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -3373,7 +3528,7 @@ extension LiveDashboardTelemetryReader {
         return formatter.string(from: date)
     }
 
-    internal static func sqliteTimeZoneModifier(for dateString: String, timeZone: TimeZone) -> String {
+    nonisolated internal static func sqliteTimeZoneModifier(for dateString: String, timeZone: TimeZone) -> String {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -3386,7 +3541,7 @@ extension LiveDashboardTelemetryReader {
         return String(format: "%@%02d:%02d", sign, absolute / 3600, (absolute % 3600) / 60)
     }
 
-    private static func windowUsedFraction(in windows: [[String: Any]], matching substring: String?) -> Double? {
+    nonisolated private static func windowUsedFraction(in windows: [[String: Any]], matching substring: String?) -> Double? {
         for win in windows {
             let name = (win["name"] as? String) ?? ""
             if let substring, !name.contains(substring) { continue }
@@ -3397,7 +3552,7 @@ extension LiveDashboardTelemetryReader {
         return nil
     }
 
-    private static func windowResetText(in windows: [[String: Any]], matching substring: String?) -> String? {
+    nonisolated private static func windowResetText(in windows: [[String: Any]], matching substring: String?) -> String? {
         for win in windows {
             let name = (win["name"] as? String) ?? ""
             if let substring, !name.contains(substring) { continue }
@@ -3407,7 +3562,7 @@ extension LiveDashboardTelemetryReader {
         return nil
     }
 
-    private static func readClaudeFallbackQuota(url: URL, fallbackUsage: CLITokenUsageSnapshot, now: Date) -> Double? {
+    nonisolated private static func readClaudeFallbackQuota(url: URL, fallbackUsage: CLITokenUsageSnapshot, now: Date) -> Double? {
         if let data = try? Data(contentsOf: url),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let used = (obj["used_percentage"] as? NSNumber)?.doubleValue {
@@ -3438,11 +3593,11 @@ extension LiveDashboardTelemetryReader {
         var modelsSummary: String = ""
     }
 
-    static func sanitizeSQLToken(_ value: String) -> String {
+    nonisolated static func sanitizeSQLToken(_ value: String) -> String {
         String(value.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" })
     }
 
-    static func openReadOnlySQLite(path: String) -> OpaquePointer? {
+    nonisolated static func openReadOnlySQLite(path: String) -> OpaquePointer? {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
         var db: OpaquePointer?
@@ -3464,7 +3619,7 @@ extension LiveDashboardTelemetryReader {
         return nil
     }
 
-    private static func executeWindowStatsQuery(
+    nonisolated private static func executeWindowStatsQuery(
         dbURL: URL, sql: String, hasModelsColumn: Bool = true, defaultModels: String = ""
     ) -> CLIWindowStats {
         guard let db = openReadOnlySQLite(path: dbURL.path) else { return CLIWindowStats() }
@@ -3489,28 +3644,85 @@ extension LiveDashboardTelemetryReader {
         )
     }
 
-    static func queryRavenCLIStats(dbURL: URL, clientPrefix: String, dateString: String, timeZone: TimeZone = .current) -> CLIWindowStats {
+    nonisolated internal static func epochMillisecondWindowBounds(
+        for dateString: String,
+        timeZone: TimeZone = .current
+    ) -> (sevenDayStartMs: Int64, dayStartMs: Int64, dayEndMs: Int64) {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        let dayStart = formatter.date(from: dateString) ?? Date()
+        let cal = formatter.calendar ?? Calendar(identifier: .gregorian)
+        let sevenDayStart = cal.date(byAdding: .day, value: -6, to: dayStart) ?? dayStart.addingTimeInterval(-6 * 86_400)
+        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
+        return (
+            Int64(sevenDayStart.timeIntervalSince1970 * 1000.0),
+            Int64(dayStart.timeIntervalSince1970 * 1000.0),
+            Int64(dayEnd.timeIntervalSince1970 * 1000.0)
+        )
+    }
+
+    nonisolated internal static func normalizeHourBucketKey(_ raw: String, timeZone: TimeZone = .current) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count == 16, trimmed[trimmed.index(trimmed.startIndex, offsetBy: 10)] == " " {
+            return trimmed
+        }
+        if let parsed = parseISO8601Date(trimmed) {
+            let fmt = DateFormatter()
+            fmt.calendar = Calendar(identifier: .gregorian)
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            fmt.timeZone = timeZone
+            fmt.dateFormat = "yyyy-MM-dd HH:00"
+            return fmt.string(from: parsed)
+        }
+        let normalized = trimmed.replacingOccurrences(of: "T", with: " ")
+        if normalized.count >= 13 {
+            return String(normalized.prefix(13)) + ":00"
+        }
+        return normalized
+    }
+
+    nonisolated internal static func currentLocalDeviceIDs() -> Set<String> {
+        var ids = Set<String>()
+        let rawHost = ProcessInfo.processInfo.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawHost.isEmpty {
+            ids.insert(rawHost.lowercased())
+            if let short = rawHost.split(separator: ".").first {
+                ids.insert(String(short).lowercased())
+                ids.insert("\(short).local".lowercased())
+            }
+        }
+        if let envHost = ProcessInfo.processInfo.environment["AIDATA_MACHINE_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envHost.isEmpty {
+            ids.insert(envHost.lowercased())
+        }
+        return ids
+    }
+
+    nonisolated static func queryRavenCLIStats(dbURL: URL, clientPrefix: String, dateString: String, timeZone: TimeZone = .current) -> CLIWindowStats {
         let safeDate = sanitizeSQLToken(dateString)
         let safePrefix = sanitizeSQLToken(clientPrefix)
-        let offset = sqliteTimeZoneModifier(for: safeDate, timeZone: timeZone)
-        let localTimestamp = "date(timestamp/1000, 'unixepoch', '\(offset)')"
+        let bounds = epochMillisecondWindowBounds(for: safeDate, timeZone: timeZone)
+        let isToday = "timestamp >= \(bounds.dayStartMs) AND timestamp < \(bounds.dayEndMs)"
         let sql = """
         SELECT
-            SUM(CASE WHEN \(localTimestamp) = '\(safeDate)' THEN 1 ELSE 0 END),
-            SUM(CASE WHEN \(localTimestamp) = '\(safeDate)' THEN COALESCE(input_tokens,0) ELSE 0 END),
-            SUM(CASE WHEN \(localTimestamp) = '\(safeDate)' THEN COALESCE(output_tokens,0) ELSE 0 END),
-            SUM(CASE WHEN \(localTimestamp) = '\(safeDate)' THEN COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0) ELSE 0 END),
-            SUM(CASE WHEN \(localTimestamp) BETWEEN date('\(safeDate)', '-6 days') AND '\(safeDate)' THEN COALESCE(input_tokens,0) ELSE 0 END),
-            SUM(CASE WHEN \(localTimestamp) BETWEEN date('\(safeDate)', '-6 days') AND '\(safeDate)' THEN COALESCE(output_tokens,0) ELSE 0 END),
-            SUM(CASE WHEN \(localTimestamp) BETWEEN date('\(safeDate)', '-6 days') AND '\(safeDate)' THEN COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0) ELSE 0 END),
-            GROUP_CONCAT(DISTINCT CASE WHEN \(localTimestamp) = '\(safeDate)' AND resolved_model != '' THEN resolved_model ELSE NULL END)
+            SUM(CASE WHEN \(isToday) THEN 1 ELSE 0 END),
+            SUM(CASE WHEN \(isToday) THEN COALESCE(input_tokens,0) ELSE 0 END),
+            SUM(CASE WHEN \(isToday) THEN COALESCE(output_tokens,0) ELSE 0 END),
+            SUM(CASE WHEN \(isToday) THEN COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0) ELSE 0 END),
+            SUM(COALESCE(input_tokens,0)),
+            SUM(COALESCE(output_tokens,0)),
+            SUM(COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)),
+            GROUP_CONCAT(DISTINCT CASE WHEN \(isToday) AND resolved_model != '' THEN resolved_model ELSE NULL END)
         FROM requests WHERE client_name LIKE '\(safePrefix)%'
-          AND \(localTimestamp) BETWEEN date('\(safeDate)', '-6 days') AND '\(safeDate)';
+          AND timestamp >= \(bounds.sevenDayStartMs) AND timestamp < \(bounds.dayEndMs);
         """
         return executeWindowStatsQuery(dbURL: dbURL, sql: sql)
     }
 
-    static func queryCopilotSessionStats(dbURL: URL, dateString: String, timeZone: TimeZone = .current) -> CLIWindowStats {
+    nonisolated static func queryCopilotSessionStats(dbURL: URL, dateString: String, timeZone: TimeZone = .current) -> CLIWindowStats {
         let safeDate = sanitizeSQLToken(dateString)
         let offset = sqliteTimeZoneModifier(for: safeDate, timeZone: timeZone)
         let localCreatedAt = "date(created_at, '\(offset)')"
@@ -3531,7 +3743,7 @@ extension LiveDashboardTelemetryReader {
         return executeWindowStatsQuery(dbURL: dbURL, sql: sql)
     }
 
-    static func queryWarehouseClaudeStats(dbURL: URL, dateString: String, timeZone: TimeZone = .current) -> CLIWindowStats {
+    nonisolated static func queryWarehouseClaudeStats(dbURL: URL, dateString: String, timeZone: TimeZone = .current) -> CLIWindowStats {
         let safeDate = sanitizeSQLToken(dateString)
         let offset = sqliteTimeZoneModifier(for: safeDate, timeZone: timeZone)
         let localTimestamp = "date(ts, '\(offset)')"
@@ -3552,17 +3764,66 @@ extension LiveDashboardTelemetryReader {
 
     struct DeviceTokenStats {
         var byCLI: [DashboardCLIFilter: CLIWindowStats] = [:]
+        var localByCLI: [DashboardCLIFilter: CLIWindowStats] = [:]
+        var remoteByCLI: [DashboardCLIFilter: CLIWindowStats] = [:]
         var contributions: [DashboardCLIFilter: [DeviceTokenContribution]] = [:]
         var hourlyBuckets: [String: [DashboardCLIFilter: DailyTokenBucket]] = [:]
+        var remoteHourlyBuckets: [String: [DashboardCLIFilter: DailyTokenBucket]] = [:]
 
         var hasRows: Bool { !byCLI.isEmpty }
     }
 
-    static func queryDeviceTokenStats(dbURL: URL, dateString: String) -> DeviceTokenStats {
+    nonisolated static func queryDeviceTokenStats(dbURL: URL, dateString: String, localDeviceIDs: Set<String>? = nil) -> DeviceTokenStats {
         let safeDate = sanitizeSQLToken(dateString)
         guard let db = openReadOnlySQLite(path: dbURL.path) else { return DeviceTokenStats() }
         defer { sqlite3_close(db) }
         var result = DeviceTokenStats()
+        let localIDs = localDeviceIDs ?? currentLocalDeviceIDs()
+        let devicesWithNativeCopilot = queryDevicesWithNativeCopilot(db: db, safeDate: safeDate)
+        populateDeviceTokenAggregates(
+            &result,
+            db: db,
+            safeDate: safeDate,
+            localIDs: localIDs,
+            devicesWithNativeCopilot: devicesWithNativeCopilot
+        )
+        populateDeviceTokenHourlyBuckets(
+            &result,
+            db: db,
+            safeDate: safeDate,
+            localIDs: localIDs,
+            devicesWithNativeCopilot: devicesWithNativeCopilot
+        )
+        return result
+    }
+
+    nonisolated private static func queryDevicesWithNativeCopilot(db: OpaquePointer, safeDate: String) -> Set<String> {
+        let sql = """
+        SELECT DISTINCT device_id FROM fact_device_token_daily
+        WHERE device_id != '__all__'
+          AND lower(cli) LIKE '%copilot%'
+          AND cst_day BETWEEN date('\(safeDate)', '-6 days') AND '\(safeDate)';
+        """
+        var devices = Set<String>()
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let ptr = sqlite3_column_text(stmt, 0) {
+                    devices.insert(String(cString: ptr))
+                }
+            }
+        }
+        return devices
+    }
+
+    nonisolated private static func populateDeviceTokenAggregates(
+        _ result: inout DeviceTokenStats,
+        db: OpaquePointer,
+        safeDate: String,
+        localIDs: Set<String>,
+        devicesWithNativeCopilot: Set<String>
+    ) {
         let aggregateSQL = """
         SELECT device_id, machine_alias, cli,
                SUM(CASE WHEN cst_day = '\(safeDate)' THEN input_tokens ELSE 0 END),
@@ -3577,75 +3838,119 @@ extension LiveDashboardTelemetryReader {
         GROUP BY device_id, machine_alias, cli;
         """
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, aggregateSQL, -1, &stmt, nil) == SQLITE_OK, let stmt else { return result }
+        guard sqlite3_prepare_v2(db, aggregateSQL, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
         defer { sqlite3_finalize(stmt) }
-        // swiftlint:disable large_tuple
-        var perCLI: [DashboardCLIFilter: (day: UInt64, period: UInt64, runs: UInt64, dayCache: UInt64, dayInput: UInt64, dayOutput: UInt64, periodCache: UInt64, periodInput: UInt64, periodOutput: UInt64)] = [:]
-        var perDevice: [DashboardCLIFilter: [String: (id: String, alias: String, day: UInt64, period: UInt64)]] = [:]
-        // swiftlint:enable large_tuple
+        struct DeviceAccumulator {
+            var id: String
+            var alias: String
+            var day: UInt64 = 0
+            var period: UInt64 = 0
+        }
+        var perDevice: [DashboardCLIFilter: [String: DeviceAccumulator]] = [:]
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let devicePtr = sqlite3_column_text(stmt, 0), let cliPtr = sqlite3_column_text(stmt, 2) else { continue }
-            guard let cli = deviceCLI(String(cString: cliPtr)) else { continue }
+            let rawCLI = String(cString: cliPtr)
+            guard let cli = deviceCLI(rawCLI) else { continue }
             let deviceID = String(cString: devicePtr)
+            if cli == .copilot, rawCLI.lowercased().contains("magpie"), devicesWithNativeCopilot.contains(deviceID) {
+                continue
+            }
             let alias = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? deviceID
-            let dayInput = UInt64(max(sqlite3_column_int64(stmt, 3), 0))
-            let dayOutput = UInt64(max(sqlite3_column_int64(stmt, 4), 0))
-            let dayCache = UInt64(max(sqlite3_column_int64(stmt, 5), 0))
-            let dayRuns = UInt64(max(sqlite3_column_int64(stmt, 6), 0))
-            let periodInput = UInt64(max(sqlite3_column_int64(stmt, 7), 0))
-            let periodOutput = UInt64(max(sqlite3_column_int64(stmt, 8), 0))
-            let periodCache = UInt64(max(sqlite3_column_int64(stmt, 9), 0))
-            let periodTokens = UInt64(max(sqlite3_column_int64(stmt, 11), 0))
-            let dayTokens = dayInput + dayOutput
-            let previous = perCLI[cli] ?? (0, 0, 0, 0, 0, 0, 0, 0, 0)
-            perCLI[cli] = (
-                previous.day + dayTokens, previous.period + periodInput + periodOutput + periodCache,
-                previous.runs + dayRuns, previous.dayCache + dayCache, previous.dayInput + dayInput,
-                previous.dayOutput + dayOutput, previous.periodCache + periodCache,
-                previous.periodInput + periodInput, previous.periodOutput + periodOutput
+            let rowStats = CLIWindowStats(
+                dayRuns: UInt64(max(sqlite3_column_int64(stmt, 6), 0)),
+                dayIn: UInt64(max(sqlite3_column_int64(stmt, 3), 0)),
+                dayOut: UInt64(max(sqlite3_column_int64(stmt, 4), 0)),
+                dayCache: UInt64(max(sqlite3_column_int64(stmt, 5), 0)),
+                weekIn: UInt64(max(sqlite3_column_int64(stmt, 7), 0)),
+                weekOut: UInt64(max(sqlite3_column_int64(stmt, 8), 0)),
+                weekCache: UInt64(max(sqlite3_column_int64(stmt, 9), 0))
             )
-            let existingDevice = perDevice[cli]?[deviceID] ?? (deviceID, alias, 0, 0)
-            perDevice[cli, default: [:]][deviceID] = (
-                deviceID,
-                alias.isEmpty ? existingDevice.alias : alias,
-                existingDevice.day + dayTokens,
-                existingDevice.period + periodTokens
+            let periodTokens = UInt64(max(sqlite3_column_int64(stmt, 11), 0))
+            accumulateWindowStats(&result.byCLI[cli, default: CLIWindowStats()], adding: rowStats)
+            if localIDs.contains(deviceID.lowercased()) {
+                accumulateWindowStats(&result.localByCLI[cli, default: CLIWindowStats()], adding: rowStats)
+            } else {
+                accumulateWindowStats(&result.remoteByCLI[cli, default: CLIWindowStats()], adding: rowStats)
+            }
+            let existingDevice = perDevice[cli]?[deviceID] ?? DeviceAccumulator(id: deviceID, alias: alias)
+            perDevice[cli, default: [:]][deviceID] = DeviceAccumulator(
+                id: deviceID,
+                alias: alias.isEmpty ? existingDevice.alias : alias,
+                day: existingDevice.day + rowStats.dayIn + rowStats.dayOut,
+                period: existingDevice.period + periodTokens
             )
         }
-        for (cli, totals) in perCLI {
-            result.byCLI[cli] = CLIWindowStats(dayRuns: totals.runs, dayIn: totals.dayInput, dayOut: totals.dayOutput, dayCache: totals.dayCache, weekIn: totals.periodInput, weekOut: totals.periodOutput, weekCache: totals.periodCache)
-            let devices = Array((perDevice[cli] ?? [:]).values)
+        for (cli, deviceMap) in perDevice {
+            let devices = Array(deviceMap.values)
             let total = devices.reduce(UInt64(0)) { $0 + $1.period }
             result.contributions[cli] = devices.map { device in
-                DeviceTokenContribution(id: "device-\(cli.rawValue)-\(device.id)", deviceID: device.id, machineAlias: device.alias, todayTokens: device.day, periodTokens: device.period, shareFraction: total > 0 ? Double(device.period) / Double(total) : 0)
+                DeviceTokenContribution(
+                    id: "device-\(cli.rawValue)-\(device.id)", deviceID: device.id, machineAlias: device.alias,
+                    todayTokens: device.day, periodTokens: device.period,
+                    shareFraction: total > 0 ? Double(device.period) / Double(total) : 0
+                )
             }.sorted { $0.periodTokens != $1.periodTokens ? $0.periodTokens > $1.periodTokens : $0.deviceID < $1.deviceID }
         }
+    }
 
+    nonisolated private static func accumulateWindowStats(_ target: inout CLIWindowStats, adding delta: CLIWindowStats) {
+        target.dayRuns += delta.dayRuns
+        target.dayIn += delta.dayIn
+        target.dayOut += delta.dayOut
+        target.dayCache += delta.dayCache
+        target.weekIn += delta.weekIn
+        target.weekOut += delta.weekOut
+        target.weekCache += delta.weekCache
+    }
+
+    nonisolated private static func populateDeviceTokenHourlyBuckets(
+        _ result: inout DeviceTokenStats,
+        db: OpaquePointer,
+        safeDate: String,
+        localIDs: Set<String>,
+        devicesWithNativeCopilot: Set<String>
+    ) {
         let hourlySQL = """
-        SELECT hour_bucket, cli, SUM(input_tokens), SUM(output_tokens), SUM(cache_read + cache_write), SUM(invocations)
+        SELECT device_id, hour_bucket, cli, SUM(input_tokens), SUM(output_tokens), SUM(cache_read + cache_write), SUM(invocations)
         FROM fact_device_token_daily
         WHERE device_id != '__all__'
           AND cst_day BETWEEN date('\(safeDate)', '-6 days') AND '\(safeDate)'
-        GROUP BY hour_bucket, cli;
+        GROUP BY device_id, hour_bucket, cli;
         """
         var hourlyStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, hourlySQL, -1, &hourlyStmt, nil) == SQLITE_OK, let hourlyStmt else { return result }
+        guard sqlite3_prepare_v2(db, hourlySQL, -1, &hourlyStmt, nil) == SQLITE_OK, let hourlyStmt else { return }
         defer { sqlite3_finalize(hourlyStmt) }
         while sqlite3_step(hourlyStmt) == SQLITE_ROW {
-            guard let hourPtr = sqlite3_column_text(hourlyStmt, 0), let cliPtr = sqlite3_column_text(hourlyStmt, 1), let cli = deviceCLI(String(cString: cliPtr)) else { continue }
-            let hourKey = String(cString: hourPtr)
+            guard let devPtr = sqlite3_column_text(hourlyStmt, 0),
+                  let hourPtr = sqlite3_column_text(hourlyStmt, 1),
+                  let cliPtr = sqlite3_column_text(hourlyStmt, 2) else { continue }
+            let deviceID = String(cString: devPtr)
+            let rawCLI = String(cString: cliPtr)
+            guard let cli = deviceCLI(rawCLI) else { continue }
+            if cli == .copilot, rawCLI.lowercased().contains("magpie"), devicesWithNativeCopilot.contains(deviceID) {
+                continue
+            }
+            let hourKey = normalizeHourBucketKey(String(cString: hourPtr))
+            let inTok = UInt64(max(sqlite3_column_int64(hourlyStmt, 3), 0))
+            let outTok = UInt64(max(sqlite3_column_int64(hourlyStmt, 4), 0))
+            let cacheTok = UInt64(max(sqlite3_column_int64(hourlyStmt, 5), 0))
+            let runs = Int(max(sqlite3_column_int64(hourlyStmt, 6), 0))
             let existing = result.hourlyBuckets[hourKey]?[cli] ?? DailyTokenBucket()
             result.hourlyBuckets[hourKey, default: [:]][cli] = DailyTokenBucket(
-                input: existing.input + UInt64(max(sqlite3_column_int64(hourlyStmt, 2), 0)),
-                output: existing.output + UInt64(max(sqlite3_column_int64(hourlyStmt, 3), 0)),
-                cache: existing.cache + UInt64(max(sqlite3_column_int64(hourlyStmt, 4), 0)),
-                runs: existing.runs + Int(max(sqlite3_column_int64(hourlyStmt, 5), 0))
+                input: existing.input + inTok, output: existing.output + outTok,
+                cache: existing.cache + cacheTok, runs: existing.runs + runs
             )
+            if !localIDs.contains(deviceID.lowercased()) {
+                let remExisting = result.remoteHourlyBuckets[hourKey]?[cli] ?? DailyTokenBucket()
+                result.remoteHourlyBuckets[hourKey, default: [:]][cli] = DailyTokenBucket(
+                    input: remExisting.input + inTok, output: remExisting.output + outTok,
+                    cache: remExisting.cache + cacheTok, runs: remExisting.runs + runs
+                )
+            }
         }
-        return result
     }
 
-    private static func deviceCLI(_ raw: String) -> DashboardCLIFilter? {
+    nonisolated private static func deviceCLI(_ raw: String) -> DashboardCLIFilter? {
         let value = raw.lowercased()
         if value.contains("claude") || value == "cc" { return .claude }
         if value.contains("codex") { return .codex }
@@ -3671,10 +3976,24 @@ extension LiveDashboardTelemetryReader {
         }
     }
 
-    private static var cachedKimiKey: String?
-    private static var cachedKimiStats: KimiTelemetryStats?
-
+    @MainActor
     public static func queryKimiStats(homeURL: URL, dateString: String, timeZone: TimeZone = .current) -> KimiTelemetryStats {
+        computeKimiStats(
+            homeURL: homeURL,
+            dateString: dateString,
+            timeZone: timeZone,
+            cachedKey: &DashboardTelemetryMainActorCache.cachedKimiKey,
+            cachedStats: &DashboardTelemetryMainActorCache.cachedKimiStats
+        )
+    }
+
+    nonisolated internal static func computeKimiStats(
+        homeURL: URL,
+        dateString: String,
+        timeZone: TimeZone = .current,
+        cachedKey: inout String?,
+        cachedStats: inout KimiTelemetryStats?
+    ) -> KimiTelemetryStats {
         let kimiRoot = homeURL.appendingPathComponent(".kimi-code")
         let indexURL = kimiRoot.appendingPathComponent("session_index.jsonl")
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: indexURL.path),
@@ -3682,7 +4001,7 @@ extension LiveDashboardTelemetryReader {
             return KimiTelemetryStats()
         }
         let cacheKey = "\(homeURL.path)-\(dateString)-\(timeZone.identifier)-\(Int(mtime))"
-        if cachedKimiKey == cacheKey, let cached = cachedKimiStats {
+        if cachedKey == cacheKey, let cached = cachedStats {
             return cached
         }
         guard let indexText = try? String(contentsOf: indexURL, encoding: .utf8) else {
@@ -3764,8 +4083,8 @@ extension LiveDashboardTelemetryReader {
             latestCompletedTimestamp: latestCompletedTs,
             dailyBuckets: buckets
         )
-        cachedKimiKey = cacheKey
-        cachedKimiStats = stats
+        cachedKey = cacheKey
+        cachedStats = stats
         return stats
     }
 
@@ -3788,7 +4107,7 @@ extension LiveDashboardTelemetryReader {
         var dailyBuckets: [String: DailyTokenBucket] = [:]
     }
 
-    static func queryGrokStats(homeURL: URL, ravenURL: URL, dateString: String, timeZone: TimeZone = .current) -> GrokTelemetryStats {
+    nonisolated static func queryGrokStats(homeURL: URL, ravenURL: URL, dateString: String, timeZone: TimeZone = .current) -> GrokTelemetryStats {
         let ravenStats = queryRavenCLIStats(dbURL: ravenURL, clientPrefix: "grok", dateString: dateString, timeZone: timeZone)
         var stats = GrokTelemetryStats(
             dayActiveTokens: ravenStats.dayIn + ravenStats.dayOut,
@@ -3859,7 +4178,7 @@ extension LiveDashboardTelemetryReader {
         return stats
     }
 
-    static func querySevenDayTrends(
+    nonisolated static func querySevenDayTrends(
         ravenURL: URL, copilotURL: URL, warehouseURL: URL, dateString: String,
         kimiDailyBuckets: [String: (tokens: UInt64, runs: Int)] = [:],
         grokDailyBuckets: [String: DailyTokenBucket] = [:],
@@ -3875,19 +4194,34 @@ extension LiveDashboardTelemetryReader {
 
         var bucketMap: [String: [DashboardCLIFilter: DailyTokenBucket]] = [:]
         let deviceTrendStats = queryDeviceTokenStats(dbURL: warehouseURL, dateString: dateString)
-        for (hrKey, stat) in kimiDailyBuckets where stat.tokens > 0 {
-            guard deviceTrendStats.byCLI[.kimi] == nil else { continue }
+        for (rawHrKey, stat) in kimiDailyBuckets where stat.tokens > 0 {
+            let hrKey = normalizeHourBucketKey(rawHrKey, timeZone: timeZone)
             let inTok = UInt64(Double(stat.tokens) * 0.85)
             bucketMap[hrKey, default: [:]][.kimi] = DailyTokenBucket(input: inTok, output: stat.tokens - inTok, cache: 0, runs: stat.runs)
         }
-        for (hrKey, stat) in grokDailyBuckets where stat.total > 0 {
+        for (rawHrKey, stat) in grokDailyBuckets where stat.total > 0 {
+            let hrKey = normalizeHourBucketKey(rawHrKey, timeZone: timeZone)
             bucketMap[hrKey, default: [:]][.grok] = stat
         }
         populateRavenTrendBuckets(&bucketMap, ravenURL: ravenURL, safeDate: safeDate, timeZone: timeZone)
         populateCopilotTrendBuckets(&bucketMap, copilotURL: copilotURL, safeDate: safeDate, timeZone: timeZone)
-        for (hour, cliBuckets) in deviceTrendStats.hourlyBuckets {
-            for (cli, bucket) in cliBuckets {
-                bucketMap[hour, default: [:]][cli] = bucket
+        for (rawHour, cliBuckets) in deviceTrendStats.hourlyBuckets {
+            let hour = normalizeHourBucketKey(rawHour, timeZone: timeZone)
+            let remoteBuckets = deviceTrendStats.remoteHourlyBuckets[hour] ?? [:]
+            for (cli, warehouseBucket) in cliBuckets {
+                let localBucket = bucketMap[hour]?[cli] ?? DailyTokenBucket()
+                let remoteBucket = remoteBuckets[cli] ?? DailyTokenBucket()
+                let combinedTotal = localBucket.total + remoteBucket.total
+                if combinedTotal >= warehouseBucket.total && localBucket.total > 0 {
+                    bucketMap[hour, default: [:]][cli] = DailyTokenBucket(
+                        input: localBucket.input + remoteBucket.input,
+                        output: localBucket.output + remoteBucket.output,
+                        cache: localBucket.cache + remoteBucket.cache,
+                        runs: localBucket.runs + remoteBucket.runs
+                    )
+                } else if warehouseBucket.total > localBucket.total {
+                    bucketMap[hour, default: [:]][cli] = warehouseBucket
+                }
             }
         }
 
@@ -3910,14 +4244,14 @@ extension LiveDashboardTelemetryReader {
         return points.isEmpty ? DashboardWorkspaceStore.deriveTrendPoints(from: fallbackEntries) : points
     }
 
-    private static func populateRavenTrendBuckets(
+    nonisolated private static func populateRavenTrendBuckets(
         _ bucketMap: inout [String: [DashboardCLIFilter: DailyTokenBucket]],
         ravenURL: URL, safeDate: String, timeZone: TimeZone
     ) {
         guard let db = openReadOnlySQLite(path: ravenURL.path) else { return }
         defer { sqlite3_close(db) }
         let offset = sqliteTimeZoneModifier(for: safeDate, timeZone: timeZone)
-        let localTimestamp = "date(timestamp/1000, 'unixepoch', '\(offset)')"
+        let bounds = epochMillisecondWindowBounds(for: safeDate, timeZone: timeZone)
         let sql = """
         SELECT strftime('%Y-%m-%d %H:00', timestamp/1000, 'unixepoch', '\(offset)') as hr,
                CASE WHEN client_name LIKE 'codex%' THEN 'codex'
@@ -3928,7 +4262,7 @@ extension LiveDashboardTelemetryReader {
                SUM(COALESCE(input_tokens,0)), SUM(COALESCE(output_tokens,0)),
                SUM(COALESCE(cache_read_tokens,0)+COALESCE(cache_write_tokens,0)), COUNT(*)
         FROM requests
-        WHERE \(localTimestamp) BETWEEN date('\(safeDate)', '-6 days') AND '\(safeDate)'
+        WHERE timestamp >= \(bounds.sevenDayStartMs) AND timestamp < \(bounds.dayEndMs)
         GROUP BY hr, cli_kind;
         """
         var stmt: OpaquePointer?
@@ -3936,20 +4270,25 @@ extension LiveDashboardTelemetryReader {
         defer { sqlite3_finalize(stmt) }
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let hrPtr = sqlite3_column_text(stmt, 0), let kindPtr = sqlite3_column_text(stmt, 1) else { continue }
-            let hrKey = String(cString: hrPtr)
+            let hrKey = normalizeHourBucketKey(String(cString: hrPtr), timeZone: timeZone)
             let kind = String(cString: kindPtr)
             let cli: DashboardCLIFilter = kind == "codex" ? .codex
                 : (kind == "claude" ? .claude : (kind == "grok" ? .grok : (kind == "deepseek" ? .deepseek : .copilot)))
+            let inTok = UInt64(max(sqlite3_column_int64(stmt, 2), 0))
+            let outTok = UInt64(max(sqlite3_column_int64(stmt, 3), 0))
+            let cacheTok = UInt64(max(sqlite3_column_int64(stmt, 4), 0))
+            let runs = Int(max(sqlite3_column_int64(stmt, 5), 0))
+            let existing = bucketMap[hrKey]?[cli] ?? DailyTokenBucket()
             bucketMap[hrKey, default: [:]][cli] = DailyTokenBucket(
-                input: UInt64(max(sqlite3_column_int64(stmt, 2), 0)),
-                output: UInt64(max(sqlite3_column_int64(stmt, 3), 0)),
-                cache: UInt64(max(sqlite3_column_int64(stmt, 4), 0)),
-                runs: Int(max(sqlite3_column_int64(stmt, 5), 0))
+                input: existing.input + inTok,
+                output: existing.output + outTok,
+                cache: existing.cache + cacheTok,
+                runs: existing.runs + runs
             )
         }
     }
 
-    private static func populateCopilotTrendBuckets(
+    nonisolated private static func populateCopilotTrendBuckets(
         _ bucketMap: inout [String: [DashboardCLIFilter: DailyTokenBucket]],
         copilotURL: URL, safeDate: String, timeZone: TimeZone
     ) {
@@ -3969,20 +4308,33 @@ extension LiveDashboardTelemetryReader {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
         defer { sqlite3_finalize(stmt) }
+        var hasCopilotSessionRows = false
+        var copilotBuckets: [String: DailyTokenBucket] = [:]
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let hrPtr = sqlite3_column_text(stmt, 0) else { continue }
-            let hrKey = String(cString: hrPtr)
+            let hrKey = normalizeHourBucketKey(String(cString: hrPtr), timeZone: timeZone)
             let inTok = UInt64(max(sqlite3_column_int64(stmt, 1), 0))
             let outTok = UInt64(max(sqlite3_column_int64(stmt, 2), 0))
             let cacheTok = UInt64(max(sqlite3_column_int64(stmt, 3), 0))
             let runs = Int(max(sqlite3_column_int64(stmt, 4), 0))
-            let prev = bucketMap[hrKey]?[.copilot] ?? DailyTokenBucket()
-            if (inTok + outTok + cacheTok) > prev.total {
-                bucketMap[hrKey, default: [:]][.copilot] = DailyTokenBucket(input: inTok, output: outTok, cache: cacheTok, runs: max(prev.runs, runs))
+            if (inTok + outTok + cacheTok) > 0 {
+                hasCopilotSessionRows = true
+                copilotBuckets[hrKey] = DailyTokenBucket(input: inTok, output: outTok, cache: cacheTok, runs: runs)
+            }
+        }
+        if hasCopilotSessionRows {
+            // Native Copilot session-store is authoritative on this machine; replace local Magpie proxy buckets
+            // so the same Copilot session turns are never double-counted into .copilot.
+            for key in Array(bucketMap.keys) {
+                bucketMap[key]?.removeValue(forKey: .copilot)
+            }
+            for (hrKey, stat) in copilotBuckets {
+                bucketMap[hrKey, default: [:]][.copilot] = stat
             }
         }
     }
 
+    @MainActor
     static func queryRealRankings(
         ravenURL: URL, copilotURL: URL, dateString: String, fallbackEntries: [CLICostQuotaEntry], timeZone: TimeZone = .current
     ) -> [AgentRankingRow] {
@@ -4015,11 +4367,6 @@ extension LiveDashboardTelemetryReader {
         var totalMs: Double = 0
     }
 
-    private static var cachedMagpieRankingKey: String?
-    private static var cachedMagpieRankingRows: [AgentRankingRow]?
-    private static var cachedLiveEfficiencyKey: String?
-    private static var cachedLiveEfficiencySummary: LiveEfficiencySummary?
-
     public static func readTailLines(of fileURL: URL, maxBytes: Int = 524_288) -> String {
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return "" }
         defer { try? handle.close() }
@@ -4046,11 +4393,13 @@ extension LiveDashboardTelemetryReader {
         return "\(fileURL.path)-\(mtime)-\(size)"
     }
 
+    @MainActor
     private static func appendMagpieRoleRankingRows(
         _ rows: inout [AgentRankingRow], magpieURL: URL, datePrefix: String, timeZone: TimeZone
     ) {
         let cacheKey = "\(fileCacheSignature(for: magpieURL))-\(datePrefix)-\(timeZone.identifier)"
-        if cachedMagpieRankingKey == cacheKey, let cached = cachedMagpieRankingRows {
+        if DashboardTelemetryMainActorCache.cachedMagpieRankingKey == cacheKey,
+           let cached = DashboardTelemetryMainActorCache.cachedMagpieRankingRows {
             rows.append(contentsOf: cached)
             return
         }
@@ -4102,8 +4451,8 @@ extension LiveDashboardTelemetryReader {
                 )
             )
         }
-        cachedMagpieRankingKey = cacheKey
-        cachedMagpieRankingRows = built
+        DashboardTelemetryMainActorCache.cachedMagpieRankingKey = cacheKey
+        DashboardTelemetryMainActorCache.cachedMagpieRankingRows = built
         rows.append(contentsOf: built)
     }
 
@@ -4112,8 +4461,7 @@ extension LiveDashboardTelemetryReader {
     ) {
         guard let db = openReadOnlySQLite(path: ravenURL.path) else { return }
         defer { sqlite3_close(db) }
-        let offset = sqliteTimeZoneModifier(for: safeDate, timeZone: timeZone)
-        let localTimestamp = "date(timestamp/1000, 'unixepoch', '\(offset)')"
+        let bounds = epochMillisecondWindowBounds(for: safeDate, timeZone: timeZone)
         let sql = """
         SELECT
             CASE WHEN client_name LIKE 'codex_exec%' THEN 'M1 · Writer (codex_exec)'
@@ -4130,7 +4478,7 @@ extension LiveDashboardTelemetryReader {
             AVG(latency_ms) / 1000.0,
             1.0 * SUM(CASE WHEN status_code BETWEEN 200 AND 299 THEN 1 ELSE 0 END) / COUNT(*)
         FROM requests
-        WHERE \(localTimestamp) = '\(safeDate)'
+        WHERE timestamp >= \(bounds.dayStartMs) AND timestamp < \(bounds.dayEndMs)
           AND client_name NOT LIKE 'magpie%'
           AND COALESCE(NULLIF(resolved_model, ''), NULLIF(model, ''), '') NOT LIKE 'group/%'
         GROUP BY role_group, effective_model
@@ -4308,6 +4656,7 @@ extension LiveDashboardTelemetryReader {
         public var workStatus: WorkStatusWorkbenchSnapshot?
     }
 
+    @MainActor
     public static func loadLiveEfficiencySummary(homeURL: URL? = nil) -> LiveEfficiencySummary? {
         guard isLiveEnvironment || homeURL != nil else { return nil }
         let home = homeURL ?? LiveMenuBarSystemStatusProvider.realUserHomeDirectoryURL()
@@ -4330,7 +4679,8 @@ extension LiveDashboardTelemetryReader {
             fileCacheSignature(for: iCloudAgentEffURL),
             fileCacheSignature(for: iCloudWorkStatusURL),
         ].joined(separator: "|")
-        if cachedLiveEfficiencyKey == cacheKey, let cached = cachedLiveEfficiencySummary {
+        if DashboardTelemetryMainActorCache.cachedLiveEfficiencyKey == cacheKey,
+           let cached = DashboardTelemetryMainActorCache.cachedLiveEfficiencySummary {
             return cached
         }
         var summary = LiveEfficiencySummary()
@@ -4339,11 +4689,12 @@ extension LiveDashboardTelemetryReader {
         populateMagpieEfficiencySummary(&summary, magpieURL: magpieURL)
         populateWarehouseReviewSummary(&summary, whURL: whURL)
         summary.skillsROI = loadSkillsRoiSnapshot(homeURL: home)
-        cachedLiveEfficiencyKey = cacheKey
-        cachedLiveEfficiencySummary = summary
+        DashboardTelemetryMainActorCache.cachedLiveEfficiencyKey = cacheKey
+        DashboardTelemetryMainActorCache.cachedLiveEfficiencySummary = summary
         return summary
     }
 
+    @MainActor
     public static func loadWorkStatusSnapshot(homeURL: URL) -> WorkStatusWorkbenchSnapshot? {
         let url = homeURL.appendingPathComponent("Library/Application Support/AIDash/jobs/aidata-digest/work-status.json")
         let iCloudURL = iCloudSyncRootURL(homeURL: homeURL).appendingPathComponent("jobs/aidata-digest/work-status.json")
@@ -4366,6 +4717,7 @@ extension LiveDashboardTelemetryReader {
         return nil
     }
 
+    @MainActor
     public static func loadAgentEfficiencySnapshot(homeURL: URL) -> AgentEfficiencyWorkbenchSnapshot? {
         let url = homeURL.appendingPathComponent("Library/Application Support/AIDash/jobs/aidata-digest/agent-efficiency.json")
         let iCloudURL = iCloudSyncRootURL(homeURL: homeURL).appendingPathComponent("jobs/aidata-digest/agent-efficiency.json")
@@ -4373,6 +4725,7 @@ extension LiveDashboardTelemetryReader {
         return try? JSONDecoder().decode(AgentEfficiencyWorkbenchSnapshot.self, from: data)
     }
 
+    @MainActor
     public static func loadSkillsRoiSnapshot(homeURL: URL) -> SkillsRoiSnapshot? {
         let url = homeURL.appendingPathComponent("Library/Application Support/AIDash/jobs/aidata-digest/skills-roi.json")
         let iCloudURL = iCloudSyncRootURL(homeURL: homeURL).appendingPathComponent("jobs/aidata-digest/skills-roi.json")

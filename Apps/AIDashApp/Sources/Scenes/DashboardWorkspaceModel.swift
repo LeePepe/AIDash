@@ -720,9 +720,19 @@ public final class DashboardWorkspaceStore {
         return string
     }
 
+    internal static func resolveM2RouterPath(homeURL: URL, fileExists: (String) -> Bool = FileManager.default.fileExists(atPath:)) -> String? {
+        let candidates = [
+            homeURL.appendingPathComponent(".agents/skills/personal-m2-assistant/scripts/m2-router.py").path,
+            homeURL.appendingPathComponent("Development/user-skills/skills/personal-m2-assistant/scripts/m2-router.py").path,
+            homeURL.appendingPathComponent(".copilot/skills/personal-m2-assistant/scripts/m2-router.py").path
+        ]
+        return candidates.first(where: fileExists)
+    }
+
     private func runM2Router(topic: DashboardTopic, prompt: String, targetJSON: String, homeURL: URL) -> DashboardM2DispatchResult {
-        let router = "/Users/tianpli/.agents/skills/personal-m2-assistant/scripts/m2-router.py"
-        guard FileManager.default.fileExists(atPath: router) else { return DashboardM2DispatchResult(succeeded: false, error: "m2-router.py unavailable") }
+        guard let router = Self.resolveM2RouterPath(homeURL: homeURL) else {
+            return DashboardM2DispatchResult(succeeded: false, error: "m2-router.py unavailable")
+        }
         func run(_ args: [String]) -> (Int32, String) {
             let process = Process()
             let pipe = Pipe()
@@ -1198,10 +1208,12 @@ public final class DashboardWorkspaceStore {
 extension DashboardWorkspaceStore {
     static func deriveCLIEntries(
         from usage: CLITokenUsageSnapshot,
-        forDate dateString: String? = nil
+        forDate dateString: String? = nil,
+        allowLiveDatasetFallback: Bool = true
     ) -> [CLICostQuotaEntry] {
         let targetDate = dateString ?? todayDateString()
-        if let live = LiveDashboardTelemetryReader.loadLiveDataset(forDate: targetDate, fallbackUsage: usage) {
+        if allowLiveDatasetFallback,
+           let live = LiveDashboardTelemetryReader.loadLiveDataset(forDate: targetDate, fallbackUsage: usage) {
             return live.entries
         }
         let baseItems = usage.items
@@ -1290,7 +1302,7 @@ extension DashboardWorkspaceStore {
         return (Double(activeTokens) / 1_000_000.0) * ratePerMillion
     }
 
-    static func deriveTrendPoints(from entries: [CLICostQuotaEntry]) -> [TrendDataPoint] {
+    nonisolated static func deriveTrendPoints(from entries: [CLICostQuotaEntry]) -> [TrendDataPoint] {
         entries.map { entry in
             let inTok = UInt64(Double(entry.activeTokens) * 0.72)
             let outTok = entry.activeTokens - inTok

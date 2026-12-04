@@ -64,6 +64,8 @@ public struct MenuBarStatusView: View {
     public let onOpenScheduledPulse: () -> Void
     public let scheduledPulseSnapshot: ScheduledPulseSnapshot?
     public let scheduledJobFrameworkSnapshot: ScheduledJobFrameworkSnapshot?
+    public let cachedCLIEntries: [CLICostQuotaEntry]?
+    public let cachedTrendPoints: [TrendDataPoint]?
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var completedActionIDs: Set<String> = []
@@ -80,13 +82,17 @@ public struct MenuBarStatusView: View {
             DashboardWorkspaceStore.shared.openDashboardWindow(section: .scheduledPulse)
         },
         scheduledPulseSnapshot: ScheduledPulseSnapshot? = nil,
-        scheduledJobFrameworkSnapshot: ScheduledJobFrameworkSnapshot? = nil
+        scheduledJobFrameworkSnapshot: ScheduledJobFrameworkSnapshot? = nil,
+        cachedCLIEntries: [CLICostQuotaEntry]? = nil,
+        cachedTrendPoints: [TrendDataPoint]? = nil
     ) {
         self.state = state; self.onRefresh = onRefresh; self.onOpenBriefing = onOpenBriefing
         self.onShowAbout = onShowAbout; self.onQuit = onQuit
         self.onOpenScheduledPulse = onOpenScheduledPulse
         self.scheduledPulseSnapshot = scheduledPulseSnapshot
         self.scheduledJobFrameworkSnapshot = scheduledJobFrameworkSnapshot
+        self.cachedCLIEntries = cachedCLIEntries
+        self.cachedTrendPoints = cachedTrendPoints
     }
 
     public enum Action: Sendable, Equatable { case refresh, openBriefing, showAbout, quit }
@@ -118,10 +124,15 @@ public struct MenuBarStatusView: View {
     }
 
     private func populatedView(_ snapshot: MenuBarSystemSnapshot) -> some View {
-        let today = DashboardWorkspaceStore.todayDateString()
-        let liveDataset = LiveDashboardTelemetryReader.loadLiveDataset(forDate: today, fallbackUsage: snapshot.tokenUsage)
-        let cliEntries = liveDataset?.entries ?? DashboardWorkspaceStore.deriveCLIEntries(from: snapshot.tokenUsage)
-        let trendPoints = liveDataset?.trends ?? DashboardWorkspaceStore.deriveTrendPoints(from: cliEntries)
+        let cliEntries = cachedCLIEntries
+            ?? MenuBarController.shared?.currentCachedCLIEntries
+            ?? DashboardWorkspaceStore.deriveCLIEntries(
+                from: snapshot.tokenUsage,
+                allowLiveDatasetFallback: false
+            )
+        let trendPoints = cachedTrendPoints
+            ?? MenuBarController.shared?.currentCachedTrends
+            ?? DashboardWorkspaceStore.deriveTrendPoints(from: cliEntries)
         let todayTotal = cliEntries.reduce(UInt64(0)) { $0 + $1.totalTokens }
         let periodTotal = cliEntries.reduce(UInt64(0)) { $0 + $1.periodTotalTokens }
         let frameworkSnapshot = scheduledJobFrameworkSnapshot

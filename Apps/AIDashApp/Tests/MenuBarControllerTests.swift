@@ -567,6 +567,23 @@ import SQLite3
 }
 
 @MainActor
+@Test func menuBarComputerRefreshUsesInMemoryTelemetryWithoutBlockingMainThread() async throws {
+    let provider = MenuBarStatusProviderSpy()
+    let controller = MenuBarController(statusProvider: provider)
+    defer {
+        controller.stopPeriodicRefresh()
+        if let item = controller.statusItemForTesting {
+            NSStatusBar.system.removeStatusItem(item)
+        }
+    }
+    let start = ContinuousClock.now
+    controller.refreshComputerSections()
+    let elapsed = ContinuousClock.now - start
+    #expect(elapsed < .milliseconds(50))
+    #expect(provider.computerStatusCallCount >= 1)
+}
+
+@MainActor
 private final class MenuBarStatusProviderSpy: MenuBarSystemStatusProviding {
     var computerStatusCallCount = 0
     var tokenStatusCallCount = 0
