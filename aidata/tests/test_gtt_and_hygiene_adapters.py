@@ -85,6 +85,28 @@ def test_gtt_ledger_normalizes_offset_machine_and_active_blockers(monkeypatch):
 
 
 @pytest.mark.unit
+def test_gtt_ledger_strips_markdown_backticks_from_event_timestamp(monkeypatch):
+    raw = [{
+        "machine_id": "mac-mini",
+        "goal_id": "demo",
+        "record_type": "ledger",
+        "content": (
+            "# Goal: demo\n"
+            "- `2026-11-18T15:40:00+08:00` | EVT=SPEC_READY | id=E1 | note=clean\n"
+        ),
+    }]
+    captured = {}
+    monkeypatch.setattr(gtt_ledger, "read_raw", lambda _source: raw)
+    monkeypatch.setattr(
+        gtt_ledger, "write_clean",
+        lambda _source, table, _ddl, rows, _columns: captured.setdefault(table, rows) or len(rows),
+    )
+    gtt_ledger.normalize()
+    assert captured["gtt_event"][0]["ts"] == "2026-11-18T15:40:00+08:00"
+    assert captured["goal"][0]["created_at"] == "2026-11-18T15:40:00+08:00"
+
+
+@pytest.mark.unit
 def test_gtt_receipt_accepts_bundle_style_record(monkeypatch):
     raw = [{
         "machine_id": "macbook",

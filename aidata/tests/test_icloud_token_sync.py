@@ -189,9 +189,9 @@ def test_copilot_reads_native_usage_schema_read_only(copilot_db):
     rows = sync._clean_rows("copilot", "local", "Local")
     assert [_metrics(row) for row in rows] == [
         ("copilot", "resolved-model", "2026-11-08", "2026-11-08T23:00:00+08:00",
-         100, 20, 60, 5, 120, 1),
+         35, 20, 60, 5, 55, 1),
         ("copilot", "fallback-model", "2026-11-09", "2026-11-09T00:00:00+08:00",
-         30, 4, 10, 2, 34, 1),
+         18, 4, 10, 2, 22, 1),
         ("copilot", "fallback-model", "2026-11-09", "2026-11-09T00:00:00+08:00",
          7, 3, 0, 0, 10, 1),
     ]
@@ -259,9 +259,9 @@ def test_collect_exports_both_sources_and_aggregates_atomically(copilot_db, kimi
     exported = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines()]
     assert sorted(_metrics(row) for row in exported) == [
         ("copilot", "fallback-model", "2026-11-09", "2026-11-09T00:00:00+08:00",
-         37, 7, 10, 2, 44, 2),
+         25, 7, 10, 2, 32, 2),
         ("copilot", "resolved-model", "2026-11-08", "2026-11-08T23:00:00+08:00",
-         100, 20, 60, 5, 120, 1),
+         35, 20, 60, 5, 55, 1),
         ("kimi", "kimi-model", "2026-11-08", "2026-11-08T23:00:00+08:00",
          50, 8, 40, 6, 58, 1),
         ("kimi", "kimi-model", "2026-11-09", "2026-11-09T00:00:00+08:00",
