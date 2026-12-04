@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import re
 import subprocess  # nosec B404 - optional macOS osascript JXA probe
 from collections.abc import Callable, Sequence
@@ -96,7 +97,7 @@ function run() {
     }
     return JSON.stringify(out);
   } catch (e) {
-    return JSON.stringify([]);
+    throw e;
   }
 }
 """
@@ -237,16 +238,22 @@ def _read_drop_records(drop_dir: Path) -> list[dict[str, Any]]:
     return records
 
 
+def _jxa_failure(error_code: str, warning: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    # Never include stderr, stdout, or exception messages: they may contain mail content.
+    logging.getLogger(__name__).warning("%s: %s", error_code, warning)
+    return [], {"jxa_warning": warning, "error_code": error_code}
+
+
 def _read_jxa_records(
     jxa_runner: Callable[[], Sequence[dict[str, Any]]] | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
     if jxa_runner is not None:
         try:
-            return [{**dict(item), "_shard": "_jxa"} for item in jxa_runner() if isinstance(item, dict)]
+            return [{**dict(item), "_shard": "_jxa"} for item in jxa_runner() if isinstance(item, dict)], {}
         except Exception:  # noqa: BLE001
-            return []
+            return _jxa_failure("jxa_runner_error", "Mail JXA runner failed")
     if not MAIL_INBOX_ENABLE_JXA:
-        return []
+        return [], {}
     try:
         proc = subprocess.run(
             ["/usr/bin/osascript", "-l", "JavaScript", "-e", _JXA_SCRIPT],
@@ -255,16 +262,18 @@ def _read_jxa_records(
             timeout=4,
             check=False,
         )
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return []
+        if proc.returncode != 0:
+            return _jxa_failure("jxa_exit_nonzero", f"Mail JXA exited with status {proc.returncode}")
         parsed = json.loads(proc.stdout.strip())
-        return (
-            [{**item, "_shard": "_jxa"} for item in parsed if isinstance(item, dict)]
-            if isinstance(parsed, list)
-            else []
-        )
+        if not isinstance(parsed, list):
+            return _jxa_failure("jxa_invalid_payload", "Mail JXA response was not a JSON array")
+        return [{**item, "_shard": "_jxa"} for item in parsed if isinstance(item, dict)], {}
+    except subprocess.TimeoutExpired:
+        return _jxa_failure("jxa_timeout", "Mail JXA timed out")
+    except json.JSONDecodeError:
+        return _jxa_failure("jxa_invalid_json", "Mail JXA response was not valid JSON")
     except Exception:  # noqa: BLE001
-        return []
+        return _jxa_failure("jxa_execution_error", "Mail JXA execution failed")
 
 
 def _persisted_raw_keys() -> set[str]:
@@ -282,7 +291,7 @@ def pull(
     jxa_runner: Callable[[], Sequence[dict[str, Any]]] | None = None,
     commit_cursor: bool = False,
 ) -> dict[str, Any]:
-    """Pull mail summary items strictly after `after` cursor (or persisted cursor)."""
+    """Pull mail after the cursor, adding jxa_warning/error_code on degraded JXA reads."""
     state = _load_source_state()
     explicit_after = after is not None
     effective_after = str(after) if explicit_after else state["cursor"]
@@ -292,7 +301,8 @@ def pull(
     shard_cursors: dict[str, str] = dict(state["shard_cursors"])
 
     target_dir = drop_dir if drop_dir is not None else MAIL_INBOX_DROP_DIR
-    candidates = _read_drop_records(target_dir) + _read_jxa_records(jxa_runner)
+    jxa_records, jxa_diagnostics = _read_jxa_records(jxa_runner)
+    candidates = _read_drop_records(target_dir) + jxa_records
 
     enriched: list[tuple[str, str, dict[str, Any]]] = []
     for idx, rec in enumerate(candidates):
@@ -368,6 +378,7 @@ def pull(
         "next_cursor": next_cursor,
         "shard_cursors": next_shard_cursors,
         "items": selected,
+        **jxa_diagnostics,
     }
 
 
