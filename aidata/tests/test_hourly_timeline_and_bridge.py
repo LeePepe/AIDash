@@ -149,6 +149,67 @@ def test_jev_offline_degrades_to_ok():
 
 
 @pytest.mark.unit
+def test_jev_systemone_request_answers_and_4xx_fail_closed():
+    import io
+    import urllib.error
+
+    seen_requests = []
+
+    def fake_opener(endpoint, payload, timeout=5.0):
+        seen_requests.append((endpoint, payload, timeout))
+        return {
+            "model": "microsoft-decision-1.1",
+            "answers": {
+                "choice": {
+                    "type": "choice",
+                    "choice": "supports",
+                    "confidence": 0.85,
+                    "probabilities": {"supports": 0.85, "contradicts": 0.05, "unrelated": 0.10},
+                },
+                "noul": {
+                    "type": "noul",
+                    "noul": 0.12,
+                },
+            },
+        }
+
+    ok_result = verify.verify_citations_with_jev(
+        _payload(), {"H09-F1": "finished work"}, opener=fake_opener
+    )
+    assert ok_result.ok
+    assert len(seen_requests) == 1
+    req_payload = seen_requests[0][1]
+    assert req_payload["model"] == "microsoft-decision-1"
+    assert req_payload["state"]["hour"] == "H09"
+    assert req_payload["questions"]["choice"]["type"] == "choice"
+    assert set(req_payload["questions"]["choice"]["criteria"]) == {"supports", "contradicts", "unrelated"}
+    assert req_payload["questions"]["noul"]["type"] == "noul"
+
+    def auth_error(*_args, **_kwargs):
+        raise urllib.error.HTTPError(
+            "http://127.0.0.1:19823/v1/systemone", 401, "Unauthorized", {}, io.BytesIO(b"")
+        )
+
+    err_401 = verify.verify_citations_with_jev(
+        _payload(), {"H09-F1": "finished work"}, opener=auth_error
+    )
+    assert not err_401.ok
+    assert "401" in err_401.reason
+    assert err_401.offending_ids == ("H09",)
+
+    def schema_error(*_args, **_kwargs):
+        raise urllib.error.HTTPError(
+            "http://127.0.0.1:19823/v1/systemone", 422, "Unprocessable Entity", {}, io.BytesIO(b"")
+        )
+
+    err_422 = verify.verify_citations_with_jev(
+        _payload(), {"H09-F1": "finished work"}, opener=schema_error
+    )
+    assert not err_422.ok
+    assert "422" in err_422.reason
+
+
+@pytest.mark.unit
 def test_learning_queue_consumer_dispatches_once_and_marks_blocked(tmp_path):
     from L5_apps.digest.event_bridge import consume_learning_queue
 
