@@ -29,6 +29,69 @@ struct ScheduledPulseTests {
         #expect(fixtureJobs.first { $0.id == .teamsDigest }?.displayName == "Teams 会话草稿")
     }
 
+    @Test("legacy launchd pulse auto-registration is opt-in")
+    func legacyLaunchdPulseAutoRegistrationIsOptIn() {
+        #expect(!ScheduledPulseLaunchdInstaller.isAutoRegistrationEnabled(env: [:]))
+        #expect(!ScheduledPulseLaunchdInstaller.isAutoRegistrationEnabled(env: [
+            "AIDASH_ENABLE_LEGACY_LAUNCHD_PULSE": "0"
+        ]))
+        #expect(ScheduledPulseLaunchdInstaller.isAutoRegistrationEnabled(env: [
+            "AIDASH_ENABLE_LEGACY_LAUNCHD_PULSE": "1"
+        ]))
+        #expect(!ScheduledPulseLaunchdInstaller.isAutoRegistrationEnabled(env: [
+            "AIDASH_ENABLE_LEGACY_LAUNCHD_PULSE": "true"
+        ]))
+    }
+
+    @Test("external scheduler receipts keep absent launchd jobs healthy")
+    func externalSchedulerReceiptHealth() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aidash-external-scheduler-fixture", isDirectory: true)
+        let lastRun = Date()
+        let timestamp = ISO8601DateFormatter().string(from: lastRun)
+        let stateData = Data("""
+        {"id":"daily-learning","lastResult":"succeeded","lastRunAt":"\(timestamp)"}
+        """.utf8)
+        let registry = ScheduledPulseRegistry.jobs(homeURL: home, fileExists: { _ in true })
+        let read: LiveDashboardTelemetryReader.ScheduledJobFileReader = { url in
+            url.lastPathComponent == "state.json" && url.path.contains("daily-learning") ? stateData : nil
+        }
+        let snapshot = LiveDashboardTelemetryReader.loadScheduledPulseSnapshot(
+            now: lastRun,
+            registry: registry,
+            fileReader: read,
+            homeURL: home
+        )
+        let status = try #require(snapshot.jobs.first(where: { $0.id == .dailyLearning }))
+        #expect(status.health == .healthy)
+        #expect(!status.isLoaded)
+        #expect(abs((status.lastRun ?? .distantPast).timeIntervalSince(lastRun)) < 1)
+        #expect(abs((status.lastTick ?? .distantPast).timeIntervalSince(lastRun)) < 1)
+        #expect(!status.isUnhealthy)
+
+        let framework = LiveDashboardTelemetryReader.loadScheduledJobFrameworkSnapshot(
+            now: lastRun,
+            fileReader: read,
+            homeURL: home,
+            registry: registry
+        )
+        let entry = try #require(framework.entries.first(where: { $0.id == .dailyLearning }))
+        #expect(entry.launchdStatus?.health == .healthy)
+        #expect(entry.semanticState == .healthy)
+        #expect(!entry.isProblem)
+
+        let explicitLaunchd = LiveDashboardTelemetryReader.loadScheduledPulseSnapshot(
+            now: lastRun,
+            launchctl: { args in
+                .init(arguments: args, terminationStatus: 3, stdout: "", stderr: "", launchError: nil)
+            },
+            registry: registry,
+            fileReader: read,
+            homeURL: home
+        )
+        #expect(explicitLaunchd.jobs.first(where: { $0.id == .dailyLearning })?.health == .expectedOnButIdle)
+    }
+
     @Test("successful jobs older than 48 hours are marked overdue")
     func staleSuccessfulJobsArePartial() {
         let state = ScheduledJobState(
