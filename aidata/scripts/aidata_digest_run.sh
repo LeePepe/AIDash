@@ -44,8 +44,9 @@ sync_job_artifacts() {
   local job_output_dir="$1" state_file="$2" job_id="$3"
   local cloud_docs="$HOME/Library/Mobile Documents/com~apple~CloudDocs"
   local sync_root="${AIDASH_ICLOUD_SYNC_DIR:-$cloud_docs/AIDashSync}"
-  if [ -z "${AIDASH_ICLOUD_SYNC_DIR:-}" ] && [ ! -d "$cloud_docs" ]; then
-    return 0
+  if [ -z "${AIDASH_ICLOUD_SYNC_DIR:-}" ]; then
+    [ ! -d "$cloud_docs" ] && return 0
+    run_bounded python3 -c "import config, sys; raise SystemExit(0 if config.resolve_icloud_sync_dir() is not None else 1)" >/dev/null 2>&1 || return 0
   fi
   local target_dir="$sync_root/jobs/$job_id"
   if ! run_bounded mkdir -p "$target_dir" 2>/dev/null; then

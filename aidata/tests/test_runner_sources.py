@@ -637,6 +637,21 @@ def test_digest_runner_sync_job_artifacts_falls_back_to_cat_and_tolerates_unwrit
     finally:
         locked_icloud.chmod(0o755)
 
+    # 3) When AIDASH_ICLOUD_SYNC_DIR is unset and resolve_icloud_sync_dir() returns None,
+    # default iCloud mirroring skips cleanly without warning even if cloud_docs directory exists.
+    default_cloud_docs = tmp_path / "home" / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+    default_cloud_docs.mkdir(parents=True, exist_ok=True)
+    default_cloud_docs.chmod(0o500)
+    try:
+        env_default = {k: v for k, v in env.items() if k != "AIDASH_ICLOUD_SYNC_DIR"}
+        proc_default_skip = subprocess.run(
+            ["bash", str(RUNNER)], env=env_default, capture_output=True, text=True, timeout=30, check=False
+        )
+        assert proc_default_skip.returncode == 0, proc_default_skip.stdout + proc_default_skip.stderr
+        assert "! iCloud job artifact mirror warning" not in proc_default_skip.stdout
+    finally:
+        default_cloud_docs.chmod(0o755)
+
 
 def test_export_work_teams_digest_script_redacts_and_writes_jsonl(tmp_path: Path) -> None:
     import json
