@@ -8,8 +8,10 @@ an empty snapshot rather than interrupting the daily pipeline.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess  # nosec B404 - fixed read-only gh api calls
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,9 @@ from config import GITHUB_CI_REPOS
 from rawio import read_raw, write_raw_snapshot
 
 SOURCE = "github_ci"
-_TIMEOUT_S = 60
+_TIMEOUT_S = float(os.environ.get("AIDATA_GITHUB_CI_CALL_TIMEOUT_SECONDS", "15.0"))
+_COLLECT_BUDGET_SECONDS = float(os.environ.get("AIDATA_GITHUB_CI_BUDGET_SECONDS", "90.0"))
+_MAX_NEW_JOB_FETCHES_PER_REPO = int(os.environ.get("AIDATA_GITHUB_CI_MAX_JOBS_PER_REPO", "8"))
 _EVIDENCE_PATHS = (
     Path("/Users/lee/Development/handoff/retro1027/data/03-ci-runs-evidence.md"),
     Path("/Users/lee/Development/handoff/retro1027/data/04-tf-release-evidence.md"),
@@ -146,11 +150,30 @@ def _evidence_runs() -> list[dict[str, Any]]:
 def collect() -> int:
     if not GITHUB_CI_REPOS:
         return 0
+    existing_runs: dict[int, dict[str, Any]] = {}
+    existing_jobs_by_run: dict[int, list[dict[str, Any]]] = {}
+    try:
+        for record in read_raw(SOURCE):
+            if not isinstance(record, dict) or record.get("run_id") is None:
+                continue
+            rid = int(record["run_id"])
+            if record.get("record_type") == "workflow_run":
+                existing_runs[rid] = record
+            elif record.get("record_type") == "job_run":
+                existing_jobs_by_run.setdefault(rid, []).append(record)
+    except Exception:  # noqa: BLE001 - missing or unreadable raw degrades to cold start
+        existing_runs = {}
+        existing_jobs_by_run = {}
+
     records: list[dict[str, Any]] = []
     live_run_ids: set[int] = set()
+    deadline = time.monotonic() + max(1.0, _COLLECT_BUDGET_SECONDS)
     for repo in GITHUB_CI_REPOS:
+        if time.monotonic() >= deadline:
+            break
         payload = _gh_api(repo, "actions/runs?per_page=100")
         runs = payload.get("workflow_runs", []) if isinstance(payload, dict) else []
+        new_job_fetches = 0
         for run in runs:
             if not isinstance(run, dict) or run.get("id") is None:
                 continue
@@ -182,7 +205,22 @@ def collect() -> int:
             )
             if not should_sample:
                 continue
+            if (
+                run_record["status"] == "completed"
+                and run_id in existing_jobs_by_run
+                and existing_runs.get(run_id, {}).get("updated_at") == run_record["updated_at"]
+            ):
+                records.extend(existing_jobs_by_run[run_id])
+                continue
+            if (
+                time.monotonic() >= deadline
+                or new_job_fetches >= _MAX_NEW_JOB_FETCHES_PER_REPO
+            ):
+                if run_id in existing_jobs_by_run:
+                    records.extend(existing_jobs_by_run[run_id])
+                continue
             jobs = _gh_api(repo, f"actions/runs/{run_id}/jobs?per_page=100")
+            new_job_fetches += 1
             for job in (jobs or {}).get("jobs", []) if isinstance(jobs, dict) else []:
                 if not isinstance(job, dict) or job.get("id") is None:
                     continue
@@ -214,6 +252,12 @@ def collect() -> int:
                     ),
                     "error_excerpt": None,
                 })
+    for rid, prev_run in existing_runs.items():
+        if rid not in live_run_ids:
+            records.append(prev_run)
+            live_run_ids.add(rid)
+            if rid in existing_jobs_by_run:
+                records.extend(existing_jobs_by_run[rid])
     if not records:
         records = _evidence_runs()
     else:

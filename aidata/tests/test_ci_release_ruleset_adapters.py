@@ -57,6 +57,195 @@ def test_github_ci_collect_degrades_to_zero_without_repositories(monkeypatch):
 
 
 @pytest.mark.unit
+def test_github_ci_collect_reuses_completed_cached_jobs_without_refetching(monkeypatch):
+    monkeypatch.setattr(github_ci, "GITHUB_CI_REPOS", ("LeePepe/AIDash",))
+    monkeypatch.setattr(github_ci, "_evidence_runs", list)
+    cached_raw = [
+        {
+            "record_type": "workflow_run",
+            "run_id": 101,
+            "repo_key": "LeePepe/AIDash",
+            "workflow_name": "CI",
+            "workflow_category": "ci_build",
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": "2026-12-04T00:00:00Z",
+            "updated_at": "2026-12-04T00:05:00Z",
+        },
+        {
+            "record_type": "job_run",
+            "job_id": 1001,
+            "run_id": 101,
+            "repo_key": "LeePepe/AIDash",
+            "job_name": "build + test",
+            "status": "completed",
+            "conclusion": "success",
+        },
+    ]
+    monkeypatch.setattr(github_ci, "read_raw", lambda _source: cached_raw)
+
+    api_calls: list[tuple[str, str]] = []
+
+    def fake_gh_api(repo: str, suffix: str):
+        api_calls.append((repo, suffix))
+        if suffix == "actions/runs?per_page=100":
+            return {
+                "workflow_runs": [
+                    {
+                        "id": 101,
+                        "name": "CI",
+                        "event": "push",
+                        "head_branch": "main",
+                        "head_sha": "sha101",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "created_at": "2026-12-04T00:00:00Z",
+                        "updated_at": "2026-12-04T00:05:00Z",
+                    },
+                    {
+                        "id": 102,
+                        "name": "CI",
+                        "event": "pull_request",
+                        "head_branch": "feat/x",
+                        "head_sha": "sha102",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "created_at": "2026-12-05T00:00:00Z",
+                        "updated_at": "2026-12-05T00:03:00Z",
+                    },
+                ]
+            }
+        if suffix == "actions/runs/102/jobs?per_page=100":
+            return {
+                "jobs": [
+                    {
+                        "id": 1002,
+                        "name": "pytest",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "labels": ["ubuntu-latest"],
+                        "steps": [{"name": "Run pytest", "conclusion": "failure"}],
+                    }
+                ]
+            }
+        pytest.fail(f"Unexpected _gh_api call: {(repo, suffix)}")
+
+    monkeypatch.setattr(github_ci, "_gh_api", fake_gh_api)
+    written: list[dict] = []
+    monkeypatch.setattr(
+        github_ci,
+        "write_raw_snapshot",
+        lambda _source, records: written.extend(records) or len(records),
+    )
+
+    assert github_ci.collect() == 4
+    assert api_calls == [
+        ("LeePepe/AIDash", "actions/runs?per_page=100"),
+        ("LeePepe/AIDash", "actions/runs/102/jobs?per_page=100"),
+    ]
+    job_ids = [r["job_id"] for r in written if r["record_type"] == "job_run"]
+    assert job_ids == [1001, 1002]
+
+
+@pytest.mark.unit
+def test_github_ci_collect_enforces_per_repo_job_cap_and_budget_preserving_prior_runs(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        github_ci,
+        "GITHUB_CI_REPOS",
+        ("LeePepe/RepoA", "LeePepe/RepoB"),
+    )
+    monkeypatch.setattr(github_ci, "_MAX_NEW_JOB_FETCHES_PER_REPO", 1)
+    monkeypatch.setattr(github_ci, "_COLLECT_BUDGET_SECONDS", 10.0)
+    monkeypatch.setattr(github_ci, "_evidence_runs", list)
+
+    cached_raw = [
+        {
+            "record_type": "workflow_run",
+            "run_id": 999,
+            "repo_key": "LeePepe/RepoB",
+            "workflow_name": "CI",
+            "workflow_category": "ci_build",
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": "2026-12-03T00:00:00Z",
+            "updated_at": "2026-12-03T00:05:00Z",
+        },
+        {
+            "record_type": "job_run",
+            "job_id": 9991,
+            "run_id": 999,
+            "repo_key": "LeePepe/RepoB",
+            "job_name": "cached-repo-b-job",
+            "status": "completed",
+            "conclusion": "success",
+        },
+    ]
+    monkeypatch.setattr(github_ci, "read_raw", lambda _source: cached_raw)
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(github_ci.time, "monotonic", lambda: clock["now"])
+
+    api_calls: list[tuple[str, str]] = []
+
+    def fake_gh_api(repo: str, suffix: str):
+        api_calls.append((repo, suffix))
+        if repo == "LeePepe/RepoA" and suffix == "actions/runs?per_page=100":
+            return {
+                "workflow_runs": [
+                    {
+                        "id": 201,
+                        "name": "CI",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "created_at": "2026-12-05T01:00:00Z",
+                        "updated_at": "2026-12-05T01:02:00Z",
+                    },
+                    {
+                        "id": 202,
+                        "name": "CI",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "created_at": "2026-12-05T00:00:00Z",
+                        "updated_at": "2026-12-05T00:02:00Z",
+                    },
+                ]
+            }
+        if repo == "LeePepe/RepoA" and suffix == "actions/runs/201/jobs?per_page=100":
+            clock["now"] = 115.0  # exceed deadline after first job fetch
+            return {
+                "jobs": [
+                    {
+                        "id": 2011,
+                        "name": "repo-a-job",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ]
+            }
+        pytest.fail(f"Unexpected _gh_api call beyond cap/budget: {(repo, suffix)}")
+
+    monkeypatch.setattr(github_ci, "_gh_api", fake_gh_api)
+    written: list[dict] = []
+    monkeypatch.setattr(
+        github_ci,
+        "write_raw_snapshot",
+        lambda _source, records: written.extend(records) or len(records),
+    )
+
+    assert github_ci.collect() == 5
+    assert api_calls == [
+        ("LeePepe/RepoA", "actions/runs?per_page=100"),
+        ("LeePepe/RepoA", "actions/runs/201/jobs?per_page=100"),
+    ]
+    run_ids = [r["run_id"] for r in written if r["record_type"] == "workflow_run"]
+    job_ids = [r["job_id"] for r in written if r["record_type"] == "job_run"]
+    assert run_ids == [201, 202, 999]
+    assert job_ids == [2011, 9991]
+
+
+@pytest.mark.unit
 def test_github_ruleset_api_routes_ghe_repository(monkeypatch):
     calls = []
     monkeypatch.setattr(github_ruleset.shutil, "which", lambda _name: "/usr/bin/gh")
