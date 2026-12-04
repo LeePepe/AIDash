@@ -135,6 +135,14 @@ public enum WorkStatusFormatter {
     public static func sanitizedSummary(_ raw: String?) -> String? {
         LiveDashboardTelemetryReaderSanitizer.sanitizeSummary(raw)
     }
+
+    public static func sessionSubtitle(_ session: WorkStatusSessionReceipt) -> String? {
+        if let summary = sanitizedSummary(session.summaryLabel), !summary.isEmpty {
+            return summary
+        }
+        let skills = session.skillsUsed.prefix(2).map(\.skill).joined(separator: " · ")
+        return skills.isEmpty ? nil : skills
+    }
 }
 
 public enum GoalFilterSegmentedBarVariant: String, CaseIterable, Sendable {
@@ -2435,13 +2443,8 @@ private struct GoalWorkStreamExpandableRow: View, Equatable {
             .lineLimit(1)
             .layoutPriority(1)
 
-            if !session.skillsUsed.isEmpty {
-                Text(session.skillsUsed.prefix(2).map(\.skill).joined(separator: " · "))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            } else if let summaryText = WorkStatusFormatter.sanitizedSummary(session.summaryLabel) {
-                Text(summaryText)
+            if let subtitle = WorkStatusFormatter.sessionSubtitle(session) {
+                Text(subtitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
