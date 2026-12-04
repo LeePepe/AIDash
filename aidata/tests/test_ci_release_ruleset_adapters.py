@@ -212,8 +212,21 @@ def test_github_ci_collect_enforces_per_repo_job_cap_and_budget_preserving_prior
                     },
                 ]
             }
-        if repo == "LeePepe/RepoA" and suffix == "actions/runs/201/jobs?per_page=100":
-            clock["now"] = 115.0  # exceed deadline after first job fetch
+        if repo == "LeePepe/RepoB" and suffix == "actions/runs?per_page=100":
+            return {
+                "workflow_runs": [
+                    {
+                        "id": 199,
+                        "name": "CI",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "created_at": "2026-12-05T00:30:00Z",
+                        "updated_at": "2026-12-05T00:32:00Z",
+                    },
+                ]
+            }
+        if repo == "LeePepe/RepoA" and suffix == "actions/runs/202/jobs?per_page=100":
+            clock["now"] = 115.0  # exceed deadline after first job fetch in Pass 2
             return {
                 "jobs": [
                     {
@@ -234,14 +247,15 @@ def test_github_ci_collect_enforces_per_repo_job_cap_and_budget_preserving_prior
         lambda _source, records: written.extend(records) or len(records),
     )
 
-    assert github_ci.collect() == 5
+    assert github_ci.collect() == 6
     assert api_calls == [
         ("LeePepe/RepoA", "actions/runs?per_page=100"),
-        ("LeePepe/RepoA", "actions/runs/201/jobs?per_page=100"),
+        ("LeePepe/RepoB", "actions/runs?per_page=100"),
+        ("LeePepe/RepoA", "actions/runs/202/jobs?per_page=100"),
     ]
     run_ids = [r["run_id"] for r in written if r["record_type"] == "workflow_run"]
     job_ids = [r["job_id"] for r in written if r["record_type"] == "job_run"]
-    assert run_ids == [201, 202, 999]
+    assert run_ids == [201, 202, 199, 999]
     assert job_ids == [2011, 9991]
 
 
@@ -488,3 +502,135 @@ def test_retro_queries_encode_grain_and_null_rules():
     assert "MAX(snapshot_date)" in hygiene
     assert "delivery_outcome != 'noop_skipped'" in release
     assert "event_trigger IS r.event_trigger" in ci
+
+
+@pytest.mark.unit
+def test_github_ci_collect_ranks_failures_before_per_repo_cap_and_retries_deferred_jobs(
+    monkeypatch,
+):
+    monkeypatch.setattr(github_ci, "GITHUB_CI_REPOS", ("LeePepe/AIDash",))
+    monkeypatch.setattr(github_ci, "_MAX_JOB_FETCHES_PER_REPO", 1)
+    monkeypatch.setattr(github_ci, "_evidence_runs", list)
+    monkeypatch.setattr(github_ci, "get_watermark", lambda _src: {})
+    saved_wm = {}
+    monkeypatch.setattr(github_ci, "set_watermark", lambda _src, wm: saved_wm.update(wm))
+
+    raw_store = [
+        {
+            "record_type": "workflow_run",
+            "run_id": 302,
+            "repo_key": "LeePepe/AIDash",
+            "workflow_name": "CI",
+            "workflow_category": "ci_build",
+            "status": "completed",
+            "conclusion": "success",
+            "jobs_sampled": False,
+            "run_attempt": 1,
+            "created_at": "2026-12-05T01:00:00Z",
+            "updated_at": "2026-12-05T01:05:00Z",
+        },
+        {
+            "record_type": "job_run",
+            "job_id": 3020,
+            "run_id": 302,
+            "repo_key": "LeePepe/AIDash",
+            "job_name": "build",
+            "status": "completed",
+            "conclusion": "success",
+        },
+    ]
+    monkeypatch.setattr(github_ci, "read_raw", lambda _src: list(raw_store))
+
+    def capture_snapshot(_src, recs):
+        raw_store.clear()
+        raw_store.extend(recs)
+        return len(recs)
+
+    monkeypatch.setattr(github_ci, "write_raw_snapshot", capture_snapshot)
+
+    job_calls = []
+
+    def fake_gh_api(repo, suffix):
+        if suffix == "actions/runs?per_page=100":
+            return {
+                "workflow_runs": [
+                    {
+                        "id": 302,
+                        "name": "CI",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "run_attempt": 1,
+                        "created_at": "2026-12-05T01:00:00Z",
+                        "updated_at": "2026-12-05T01:05:00Z",
+                    },
+                    {
+                        "id": 301,
+                        "name": "CI",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "run_attempt": 1,
+                        "created_at": "2026-12-05T00:00:00Z",
+                        "updated_at": "2026-12-05T00:05:00Z",
+                    },
+                ]
+            }
+        job_calls.append(suffix)
+        if suffix == "actions/runs/301/jobs?per_page=100":
+            return {
+                "jobs": [
+                    {
+                        "id": 3010,
+                        "name": "failed-job",
+                        "status": "completed",
+                        "conclusion": "failure",
+                    }
+                ]
+            }
+        if suffix == "actions/runs/302/jobs?per_page=100":
+            return {
+                "jobs": [
+                    {
+                        "id": 3020,
+                        "name": "build",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ]
+            }
+        return {"jobs": []}
+
+    monkeypatch.setattr(github_ci, "_gh_api", fake_gh_api)
+
+    # First pass: failure run 301 is prioritized over newer success run 302 under cap=1;
+    # deferred run 302 keeps jobs_sampled=False so its incomplete job_run 3020 is retried next pass.
+    assert github_ci.collect() == 4
+    assert job_calls == ["actions/runs/301/jobs?per_page=100"]
+    assert "LeePepe/AIDash:301" in saved_wm["completed_runs"]
+    assert "LeePepe/AIDash:302" not in saved_wm["completed_runs"]
+
+    # Second pass even with empty watermark: 301 is cached from raw (completed + jobs_sampled != False),
+    # while deferred 302 (jobs_sampled=False) is NOT cached and gets retried now!
+    monkeypatch.setattr(github_ci, "get_watermark", lambda _src: {})
+    assert github_ci.collect() == 4
+    assert job_calls == [
+        "actions/runs/301/jobs?per_page=100",
+        "actions/runs/302/jobs?per_page=100",
+    ]
+    assert "LeePepe/AIDash:302" in saved_wm["completed_runs"]
+
+
+@pytest.mark.unit
+def test_github_ci_gh_api_clamps_timeout_to_remaining_deadline(monkeypatch):
+    seen_timeouts = []
+    monkeypatch.setattr(github_ci.shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(github_ci.time, "monotonic", lambda: 99.5)
+    monkeypatch.setattr(github_ci, "_ACTIVE_DEADLINE", 100.0)
+    monkeypatch.setattr(
+        github_ci.subprocess,
+        "run",
+        lambda _args, **kwargs: (seen_timeouts.append(kwargs.get("timeout")) or _CompletedProcess()),
+    )
+    assert github_ci._gh_api("LeePepe/AIDash", "actions/runs?per_page=100") == {}
+    assert len(seen_timeouts) == 1
+    assert seen_timeouts[0] == pytest.approx(0.5)
+
