@@ -65,6 +65,8 @@ class Proposal:
     next_eligible_at: str = ""
     origin_ref: str = ""
     external_id: str = ""
+    source_as_of: str = ""
+    pinned: bool = False
 
 
 def _coerce(obj: dict) -> Proposal | None:
@@ -113,6 +115,13 @@ def _coerce(obj: dict) -> Proposal | None:
     next_eligible_at = str(obj.get("next_eligible_at", "") or "").strip()
     origin_ref = str(obj.get("origin_ref", "") or "").strip()
     external_id = str(obj.get("external_id", "") or "").strip()
+    source_as_of = str(obj.get("source_as_of", "") or "").strip()
+    raw_pinned = obj.get("pinned", False)
+    pinned = (
+        raw_pinned.strip().lower() in {"1", "true", "yes", "on"}
+        if isinstance(raw_pinned, str)
+        else bool(raw_pinned)
+    )
     return Proposal(
         id=pid,
         ts=ts,
@@ -139,6 +148,8 @@ def _coerce(obj: dict) -> Proposal | None:
         next_eligible_at=next_eligible_at,
         origin_ref=origin_ref,
         external_id=external_id,
+        source_as_of=source_as_of,
+        pinned=pinned,
     )
 
 
