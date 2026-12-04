@@ -6,6 +6,12 @@ import Foundation
 public final class ScheduledPulseLaunchdInstaller {
     public static let shared = ScheduledPulseLaunchdInstaller()
 
+    public static func isAutoRegistrationEnabled(
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        env["AIDASH_ENABLE_LEGACY_LAUNCHD_PULSE"] == "1"
+    }
+
     public enum RegistrationOutcome: Equatable, Sendable {
         case registered
         case failed(jobID: ScheduledPulseJobID, reason: String)

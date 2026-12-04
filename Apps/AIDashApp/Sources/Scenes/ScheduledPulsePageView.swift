@@ -214,7 +214,8 @@ public struct ScheduledPulsePageView: View {
     public init(store: DashboardWorkspaceStore, registerJobs: (@MainActor () -> Void)? = nil) {
         self.store = store
         self.registerJobs = registerJobs ?? {
-            guard JobActionsSources.isProductionEnvironment else { return }
+            guard JobActionsSources.isProductionEnvironment,
+                  ScheduledPulseLaunchdInstaller.isAutoRegistrationEnabled() else { return }
             _ = ScheduledPulseLaunchdInstaller.shared.registerLiveJobs()
         }
     }
@@ -397,7 +398,14 @@ public struct ScheduledPulsePageView: View {
 
     private func diagnosticLines(for entry: ScheduledJobFrameworkEntry) -> [(level: String, message: String, color: Color)] {
         let timestamp = entry.lastRunAt?.formatted(date: .abbreviated, time: .shortened) ?? DashboardL10n.tr("dashboard.scheduled_pulse.last_run.never", "never")
-        let service = entry.launchdStatus.map { $0.isLoaded ? "loaded" : "unloaded" } ?? "unavailable"
+        let service: String
+        if entry.launchdStatus?.isLoaded == true {
+            service = "loaded"
+        } else if !ScheduledPulseLaunchdInstaller.isAutoRegistrationEnabled() {
+            service = "external (Multica/Cindy)"
+        } else {
+            service = "unloaded"
+        }
         let pid = entry.launchdStatus?.runningPID.map(String.init) ?? "—"
         let exit = entry.launchdExitCode.map(String.init) ?? "—"
         var lines: [(String, String, Color)] = [
@@ -488,8 +496,22 @@ public struct ScheduledPulsePageView: View {
 
     private var loadedJobsText: String {
         let entries = store.scheduledJobFrameworkSnapshot.entries.filter { $0.definition.isLive }
-        guard entries.contains(where: { $0.launchdStatus != nil }) else { return DashboardL10n.tr("dashboard.scheduled_pulse.unknown", "未知") }
-        return "\(entries.filter { $0.launchdStatus?.isLoaded == true }.count)/\(entries.count)"
+        let hasReceipt = entries.contains { entry in
+            switch entry.state?.lastResult {
+            case .succeeded, .coalesced, .running: return true
+            case .failed, .skipped, nil: return false
+            }
+        }
+        guard entries.contains(where: { $0.launchdStatus != nil }) || hasReceipt else {
+            return DashboardL10n.tr("dashboard.scheduled_pulse.unknown", "未知")
+        }
+        let online = entries.filter { entry in
+            entry.launchdStatus?.isLoaded == true
+                || entry.state?.lastResult == .succeeded
+                || entry.state?.lastResult == .coalesced
+                || entry.state?.lastResult == .running
+        }.count
+        return "\(online)/\(entries.count)"
     }
 
     private func jobColor(_ state: ScheduledJobSemanticState) -> Color {

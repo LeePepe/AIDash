@@ -66,7 +66,8 @@ struct AIDashApp: App {
         }
         // PreviewHost is a self-contained visual instrument and must not bring
         // up launchd pulse jobs, XPC, CloudKit, or telemetry side effects.
-        if mode.showsAppChrome && !mode.isPreviewHost {
+        if mode.showsAppChrome && !mode.isPreviewHost,
+           ScheduledPulseLaunchdInstaller.isAutoRegistrationEnabled() {
             let pulseOutcomes = ScheduledPulseLaunchdInstaller.shared.registerLiveJobs()
             Self.recordScheduledPulseProblems(pulseOutcomes)
         }

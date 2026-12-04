@@ -2394,6 +2394,7 @@ public enum LiveDashboardTelemetryReader {
     }
 
     public typealias ScheduledPulseLaunchctl = @MainActor ([String]) -> LaunchdAgentInstaller.LaunchctlResult
+    public typealias ScheduledJobFileReader = @MainActor (URL) -> Data?
 
     public static let productionScheduledPulseLaunchctl: ScheduledPulseLaunchctl = { args in
         LaunchdAgentInstaller.runLaunchctl(args)
@@ -2403,29 +2404,66 @@ public enum LiveDashboardTelemetryReader {
         now: Date = Date(),
         statuses: [ScheduledJobStatus]? = nil,
         launchctl: ScheduledPulseLaunchctl? = nil,
-        registry: [ScheduledJobDefinition]? = nil
+        registry: [ScheduledJobDefinition]? = nil,
+        fileReader: ScheduledJobFileReader? = nil,
+        homeURL: URL? = nil
     ) -> ScheduledPulseSnapshot {
         if let statuses {
             return ScheduledPulseSnapshot(capturedAt: now, jobs: statuses)
         }
-        guard isLiveEnvironment || launchctl != nil else {
+        guard isLiveEnvironment || launchctl != nil || fileReader != nil || homeURL != nil else {
             return ScheduledPulseSnapshot.defaultSnapshot(now: now)
         }
-        let effect = launchctl ?? productionScheduledPulseLaunchctl
+        let useExternalSchedulerFallback = launchctl == nil
+        let effect: ScheduledPulseLaunchctl
+        if let launchctl {
+            effect = launchctl
+        } else if isLiveEnvironment {
+            effect = productionScheduledPulseLaunchctl
+        } else {
+            effect = { args in
+                .init(arguments: args, terminationStatus: 3, stdout: "", stderr: "", launchError: nil)
+            }
+        }
+        let resolvedHome = homeURL ?? LiveMenuBarSystemStatusProvider.realUserHomeDirectoryURL()
+        let read = fileReader ?? productionScheduledJobFileReader
+        let decoder = scheduledJobStateDecoder()
         let domain = "gui/\(getuid())"
         let jobs = (registry ?? ScheduledPulseRegistry.jobs).map { definition in
             guard definition.isLive else {
                 return ScheduledJobStatus(definition: definition, health: .reserved)
             }
             let result = effect(["print", "\(domain)/\(definition.launchAgentLabel)"])
-            return scheduledJobStatus(definition: definition, result: result)
+            let state = useExternalSchedulerFallback
+                ? readState(
+                    from: resolvedHome
+                        .appendingPathComponent("Library/Application Support/AIDash/jobs", isDirectory: true)
+                        .appendingPathComponent(definition.id.rawValue, isDirectory: true)
+                        .appendingPathComponent("state.json"),
+                    iCloudURL: iCloudSyncRootURL(homeURL: resolvedHome)
+                        .appendingPathComponent("jobs", isDirectory: true)
+                        .appendingPathComponent(definition.id.rawValue, isDirectory: true)
+                        .appendingPathComponent("state.json"),
+                    definition: definition,
+                    decoder: decoder,
+                    read: read
+                )
+                : nil
+            return scheduledJobStatus(
+                definition: definition,
+                result: result,
+                state: state,
+                useExternalSchedulerFallback: useExternalSchedulerFallback
+            )
         }
         return ScheduledPulseSnapshot(capturedAt: now, jobs: jobs)
     }
 
     private static func scheduledJobStatus(
         definition: ScheduledJobDefinition,
-        result: LaunchdAgentInstaller.LaunchctlResult
+        result: LaunchdAgentInstaller.LaunchctlResult,
+        state: ScheduledJobState? = nil,
+        useExternalSchedulerFallback: Bool = false
     ) -> ScheduledJobStatus {
         let lastRun = parseLaunchdDate(from: result.stdout, keys: ["last run", "last exit time"])
         let lastTick = parseLaunchdDate(from: result.stdout, keys: ["last tick"]) ?? lastRun
@@ -2433,6 +2471,15 @@ public enum LiveDashboardTelemetryReader {
         let runningPID = parseLaunchdInteger(from: result.stdout, key: "pid")
         guard result.succeeded else {
             let isAbsent = result.launchError == nil && (result.terminationStatus == 3 || result.terminationStatus == 113)
+            if isAbsent && useExternalSchedulerFallback {
+                return ScheduledJobStatus(
+                    definition: definition,
+                    health: state?.isProblem == true ? .critical : .healthy,
+                    isLoaded: false,
+                    lastRun: state?.lastRunAt,
+                    lastTick: state?.lastRunAt
+                )
+            }
             return ScheduledJobStatus(
                 definition: definition,
                 health: isAbsent ? .expectedOnButIdle : .critical,
@@ -2486,8 +2533,6 @@ public enum LiveDashboardTelemetryReader {
         }
         return nil
     }
-
-    public typealias ScheduledJobFileReader = @MainActor (URL) -> Data?
 
     public static func isCloudDocsPath(_ url: URL) -> Bool {
         let path = url.path
@@ -2564,31 +2609,19 @@ public enum LiveDashboardTelemetryReader {
         let resolvedHome = homeURL ?? LiveMenuBarSystemStatusProvider.realUserHomeDirectoryURL()
         let read = fileReader ?? productionScheduledJobFileReader
         let launchdStatuses: [ScheduledPulseJobID: ScheduledJobStatus]
-        if isLiveEnvironment || launchctl != nil {
-            let pulseSnapshot = loadScheduledPulseSnapshot(now: now, launchctl: launchctl, registry: registry)
+        if isLiveEnvironment || launchctl != nil || fileReader != nil || homeURL != nil {
+            let pulseSnapshot = loadScheduledPulseSnapshot(
+                now: now,
+                launchctl: launchctl,
+                registry: registry,
+                fileReader: fileReader,
+                homeURL: homeURL
+            )
             launchdStatuses = Dictionary(uniqueKeysWithValues: pulseSnapshot.jobs.map { ($0.id, $0) })
         } else {
             launchdStatuses = [:]
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let container = try decoder.singleValueContainer()
-            let string = try container.decode(String.self)
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = fractional.date(from: string) {
-                return date
-            }
-            let standard = ISO8601DateFormatter()
-            standard.formatOptions = [.withInternetDateTime]
-            if let date = standard.date(from: string) {
-                return date
-            }
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Invalid ISO8601 date string: \(string)"
-            )
-        }
+        let decoder = scheduledJobStateDecoder()
         let root = resolvedHome.appendingPathComponent("Library/Application Support/AIDash/jobs", isDirectory: true)
         let iCloudRoot = iCloudSyncRootURL(homeURL: resolvedHome).appendingPathComponent("jobs", isDirectory: true)
         let entries = (registry ?? ScheduledPulseRegistry.jobs).map { definition in
@@ -2616,6 +2649,29 @@ public enum LiveDashboardTelemetryReader {
             )
         }
         return ScheduledJobFrameworkSnapshot(capturedAt: now, entries: entries)
+    }
+
+    private static func scheduledJobStateDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let string = try container.decode(String.self)
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = fractional.date(from: string) {
+                return date
+            }
+            let standard = ISO8601DateFormatter()
+            standard.formatOptions = [.withInternetDateTime]
+            if let date = standard.date(from: string) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO8601 date string: \(string)"
+            )
+        }
+        return decoder
     }
 
     private static func readState(
