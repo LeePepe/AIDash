@@ -635,7 +635,7 @@ struct DashboardWorkspaceTests {
         #expect(devices.count == 2)
         #expect(devices.first?.machineAlias == "Laptop")
         #expect(devices.first?.formattedShare == "76.9%")
-        let hourly = try #require(stats.hourlyBuckets["2026-11-09T08:00:00+08:00"]?[.codex])
+        let hourly = try #require(stats.hourlyBuckets["2026-11-09 08:00"]?[.codex])
         #expect(hourly.input == 400)
         #expect(hourly.output == 100)
         #expect(hourly.cache == 30)
@@ -3701,6 +3701,165 @@ struct DashboardWorkspaceTests {
 
         _ = memo.resolve(snapshot: snap, filter: .delivered, selectedCohortID: nil, hierarchyVariant: .focusTopWithRepoAccordion)
         #expect(memo.computeCount == 2)
+    }
+
+    @Test("Wave 10 telemetry contracts: hour_bucket normalization, magpie/copilot deduplication, intraday + remote device merge, raven timestamp index, and dynamic M2 router path")
+    func wave10TelemetryNormalizationIntradayMergeAndRavenIndex() throws {
+        let tz = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
+        #expect(LiveDashboardTelemetryReader.normalizeHourBucketKey("2026-12-04T05:00:00+08:00", timeZone: tz) == "2026-12-04 05:00")
+        #expect(LiveDashboardTelemetryReader.normalizeHourBucketKey("2026-12-04 05:00", timeZone: tz) == "2026-12-04 05:00")
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aidash-wave10-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+
+        // 1. Verify raven.db query hits idx_requests_timestamp using EXPLAIN QUERY PLAN
+        let ravenURL = tempRoot.appendingPathComponent("raven.db")
+        var ravenDB: OpaquePointer?
+        #expect(sqlite3_open(ravenURL.path, &ravenDB) == SQLITE_OK)
+        if let ravenDB {
+            let schema = """
+            CREATE TABLE requests (
+                id TEXT PRIMARY KEY,
+                timestamp INTEGER NOT NULL,
+                client_name TEXT NOT NULL,
+                resolved_model TEXT,
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                cache_read_tokens INTEGER,
+                cache_write_tokens INTEGER
+            );
+            CREATE INDEX idx_requests_timestamp ON requests(timestamp);
+            """
+            #expect(sqlite3_exec(ravenDB, schema, nil, nil, nil) == SQLITE_OK)
+            let bounds = LiveDashboardTelemetryReader.epochMillisecondWindowBounds(for: "2026-12-04", timeZone: tz)
+            // Insert one local magpie row and one grok row on 2026-12-04 09:00 CST
+            let sampleMs = bounds.dayStartMs + 9 * 3_600_000
+            let insertSQL = """
+            INSERT INTO requests VALUES ('r1', \(sampleMs), 'magpie', 'gpt-5.6-luna', 1000, 200, 500, 0);
+            INSERT INTO requests VALUES ('r2', \(sampleMs), 'grok-cli', 'grok-4.7', 300, 100, 50, 0);
+            """
+            #expect(sqlite3_exec(ravenDB, insertSQL, nil, nil, nil) == SQLITE_OK)
+            var explainStmt: OpaquePointer?
+            let explainSQL = "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM requests WHERE client_name LIKE 'codex%' AND timestamp >= \(bounds.sevenDayStartMs) AND timestamp < \(bounds.dayEndMs);"
+            #expect(sqlite3_prepare_v2(ravenDB, explainSQL, -1, &explainStmt, nil) == SQLITE_OK)
+            var planDetails: [String] = []
+            if let explainStmt {
+                while sqlite3_step(explainStmt) == SQLITE_ROW {
+                    if let detailPtr = sqlite3_column_text(explainStmt, 3) {
+                        planDetails.append(String(cString: detailPtr))
+                    }
+                }
+                sqlite3_finalize(explainStmt)
+            }
+            #expect(planDetails.joined(separator: " ").contains("idx_requests_timestamp"))
+            sqlite3_close(ravenDB)
+        }
+
+        // 2. Create copilot session-store.db with native usage events on 2026-12-04 09:00 CST (01:00 UTC)
+        let copilotURL = tempRoot.appendingPathComponent("session-store.db")
+        var copilotDB: OpaquePointer?
+        #expect(sqlite3_open(copilotURL.path, &copilotDB) == SQLITE_OK)
+        if let copilotDB {
+            let sql = """
+            CREATE TABLE assistant_usage_events (
+                id INTEGER PRIMARY KEY,
+                created_at TEXT,
+                model TEXT,
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                cache_read_tokens INTEGER,
+                cache_write_tokens INTEGER
+            );
+            INSERT INTO assistant_usage_events VALUES (1, '2026-12-04T01:15:00Z', 'gemini-4-argon', 1500, 300, 500, 0);
+            """
+            #expect(sqlite3_exec(copilotDB, sql, nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(copilotDB)
+        }
+
+        // 3. Create warehouse.db with ISO-8601 hour_bucket, local morning snapshot, and remote MBP shard
+        let warehouseURL = tempRoot.appendingPathComponent("warehouse.db")
+        var warehouseDB: OpaquePointer?
+        #expect(sqlite3_open(warehouseURL.path, &warehouseDB) == SQLITE_OK)
+        if let warehouseDB {
+            let localHost = LiveDashboardTelemetryReader.currentLocalDeviceIDs().first ?? "local-mac"
+            let sql = """
+            CREATE TABLE fact_device_token_daily (
+                record_uid TEXT PRIMARY KEY,
+                device_id TEXT,
+                machine_alias TEXT,
+                cst_day TEXT,
+                hour_bucket TEXT,
+                cli TEXT,
+                model TEXT,
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                cache_read INTEGER,
+                cache_write INTEGER,
+                total_tokens INTEGER,
+                invocations INTEGER,
+                updated_at TEXT
+            );
+            INSERT INTO fact_device_token_daily VALUES ('u1', '\(localHost)', 'Mac Mini', '2026-12-04', '2026-12-04T09:00:00+08:00', 'copilot', 'gemini-4-argon', 400, 100, 200, 0, 500, 1, '2026-12-04T08:04:00Z');
+            INSERT INTO fact_device_token_daily VALUES ('u2', '\(localHost)', 'Mac Mini', '2026-12-04', '2026-12-04T09:00:00+08:00', 'magpie', 'gemini-4-argon', 900, 200, 400, 0, 1100, 1, '2026-12-04T08:04:00Z');
+            INSERT INTO fact_device_token_daily VALUES ('u3', 'remote-mbp', 'MacBook Pro', '2026-12-04', '2026-12-04T09:00:00+08:00', 'copilot', 'gemini-4-argon', 200, 50, 100, 0, 250, 2, '2026-12-04T08:04:00Z');
+            """
+            #expect(sqlite3_exec(warehouseDB, sql, nil, nil, nil) == SQLITE_OK)
+            sqlite3_close(warehouseDB)
+        }
+
+        // Verify queryDeviceTokenStats drops local magpie duplicate when native copilot exists, and splits local vs remote
+        let devStats = LiveDashboardTelemetryReader.queryDeviceTokenStats(dbURL: warehouseURL, dateString: "2026-12-04")
+        #expect(devStats.localByCLI[.copilot]?.dayIn == 400)
+        #expect(devStats.remoteByCLI[.copilot]?.dayIn == 200)
+        #expect(devStats.byCLI[.copilot]?.dayIn == 600)
+
+        // Verify intraday merge takes max(local live=1000, local warehouse=400) + remote(200) = 1200 (not frozen at 600!)
+        let liveCopilot = LiveDashboardTelemetryReader.queryCopilotSessionStats(dbURL: copilotURL, dateString: "2026-12-04", timeZone: tz)
+        #expect(liveCopilot.dayIn == 1000)
+        let mergedCopilot = LiveDashboardTelemetryReader.mergeIntradayWithDeviceStats(
+            local: liveCopilot,
+            deviceTokenStats: devStats,
+            cli: .copilot
+        )
+        #expect(mergedCopilot.dayIn == 1200)
+        #expect(mergedCopilot.dayOut == 350)
+        #expect(mergedCopilot.dayCache == 600)
+
+        // Verify querySevenDayTrends normalizes hour_bucket, keeps non-nil bucketDate for 3d_hourly, and accumulates grokDailyBuckets + raven grok
+        let grokBuckets: [String: LiveDashboardTelemetryReader.DailyTokenBucket] = [
+            "2026-12-04 09:00": .init(input: 150, output: 50, cache: 25, runs: 1)
+        ]
+        let trends = LiveDashboardTelemetryReader.querySevenDayTrends(
+            ravenURL: ravenURL,
+            copilotURL: copilotURL,
+            warehouseURL: warehouseURL,
+            dateString: "2026-12-04",
+            grokDailyBuckets: grokBuckets,
+            fallbackEntries: [],
+            timeZone: tz
+        )
+        #expect(trends.allSatisfy { $0.bucketDate != nil && !$0.bucketLabel.contains("T") })
+        let hourlyPoints = TrendDataPoint.points(from: trends, granularity: .threeDayHourly)
+        #expect(!hourlyPoints.isEmpty)
+        let grokPoint = try #require(hourlyPoints.first { $0.cliFilter == .grok && $0.bucketLabel == "2026-12-04 09:00" })
+        #expect(grokPoint.inputTokens == 450)
+        #expect(grokPoint.outputTokens == 150)
+        #expect(grokPoint.cacheTokens == 75)
+
+        let copilotPoint = try #require(hourlyPoints.first { $0.cliFilter == .copilot && $0.bucketLabel == "2026-12-04 09:00" })
+        // Local copilot (1000 in, 300 out, 500 cache) + remote MBP (200 in, 50 out, 100 cache) = 1200 in, 350 out, 600 cache
+        #expect(copilotPoint.inputTokens == 1200)
+        #expect(copilotPoint.outputTokens == 350)
+        #expect(copilotPoint.cacheTokens == 600)
+
+        // Verify dynamic M2 router path resolution in production sources
+        let routerHome = tempRoot.appendingPathComponent("home", isDirectory: true)
+        let routerFile = routerHome.appendingPathComponent(".agents/skills/personal-m2-assistant/scripts/m2-router.py")
+        try FileManager.default.createDirectory(at: routerFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/usr/bin/env python3\n".utf8).write(to: routerFile)
+        #expect(DashboardWorkspaceStore.resolveM2RouterPath(homeURL: routerHome) == routerFile.path)
     }
 }
 #endif

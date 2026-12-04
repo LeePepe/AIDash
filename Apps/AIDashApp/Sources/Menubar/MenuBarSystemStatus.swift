@@ -866,7 +866,7 @@ public final class LiveMenuBarSystemStatusProvider: MenuBarSystemStatusProviding
             claudeQuotaFileURL: home.appendingPathComponent(".config/claude/gtt-weekly-remaining-pct.json")
         )
     }
-    internal static func realUserHomeDirectoryURL() -> URL {
+    nonisolated internal static func realUserHomeDirectoryURL() -> URL {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
             || ProcessInfo.processInfo.environment["XCTestBundlePath"] != nil {
             return FileManager.default.temporaryDirectory.appendingPathComponent("aidash-test-home", isDirectory: true)

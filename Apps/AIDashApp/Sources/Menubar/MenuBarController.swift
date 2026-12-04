@@ -4,13 +4,38 @@ import AppKit
 import SwiftUI
 
 @MainActor
+// swiftlint:disable:next type_body_length
 public final class MenuBarController: NSObject, NSMenuDelegate {
     public static weak var shared: MenuBarController?
     public static let computerRefreshInterval: TimeInterval = 5
     public static let tokenRefreshInterval: TimeInterval = 60
+    public struct CachedMenuBarTelemetry: Sendable, Equatable {
+        public let dateString: String
+        public let usage: CLITokenUsageSnapshot
+        public let entries: [CLICostQuotaEntry]
+        public let trends: [TrendDataPoint]
+        public let capturedAt: Date
+
+        public init(
+            dateString: String,
+            usage: CLITokenUsageSnapshot,
+            entries: [CLICostQuotaEntry],
+            trends: [TrendDataPoint],
+            capturedAt: Date = Date()
+        ) {
+            self.dateString = dateString
+            self.usage = usage
+            self.entries = entries
+            self.trends = trends
+            self.capturedAt = capturedAt
+        }
+    }
+
     private var statusItem: NSStatusItem?
     private let statusProvider: any MenuBarSystemStatusProviding
     private var statusState: MenuBarStatusViewState = .loading
+    private var cachedTelemetry: CachedMenuBarTelemetry?
+    private var telemetryRefreshTask: Task<Void, Never>?
     private weak var panelItem: NSMenuItem?
     private var statusHostingView: NSHostingView<AnyView>?
     private var computerRefreshTimer: Timer?
@@ -25,6 +50,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     internal var statusItemForTesting: NSStatusItem? { statusItem }
     internal var statusStateForTesting: MenuBarStatusViewState { statusState }
+    internal var cachedTelemetryForTesting: CachedMenuBarTelemetry? { cachedTelemetry }
     internal var menuForTesting: NSMenu? { statusItem?.menu ?? backingMenu }
     internal var popoverPanelForTesting: NSPanel? { popoverPanel }
     internal var isPanelOpenForTesting: Bool { isMenuOpen }
@@ -33,6 +59,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     public var currentStatusBarToolTip: String { statusItem?.button?.toolTip ?? "" }
     public var currentSummaryTitles: [String] { summaryTitles }
     public var currentStatusState: MenuBarStatusViewState { statusState }
+    public var currentCachedCLIEntries: [CLICostQuotaEntry]? { cachedTelemetry?.entries }
+    public var currentCachedTrends: [TrendDataPoint]? { cachedTelemetry?.trends }
     public var isPanelOpen: Bool { isMenuOpen || popoverPanel?.isVisible == true }
 
     public convenience override init() {
@@ -264,7 +292,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
                 onOpenScheduledPulse: { [weak self] in
                     self?.cancelMenuTracking()
                     DashboardWorkspaceStore.shared.openDashboardWindow(section: .scheduledPulse)
-                }
+                },
+                cachedCLIEntries: cachedTelemetry?.entries,
+                cachedTrendPoints: cachedTelemetry?.trends
             )
         )
         if let statusHostingView {
@@ -317,7 +347,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             return
         }
         let token = statusProvider.captureTokenStatus()
-        statusState = .populated(snapshot.updatingTokenUsage(token.usage, capturedAt: token.capturedAt))
+        let updated = snapshot.updatingTokenUsage(token.usage, capturedAt: token.capturedAt)
+        statusState = .populated(updated)
+        scheduleBackgroundTelemetryRefresh(fallbackUsage: updated.tokenUsage)
         updateMenuPresentation()
     }
 
@@ -326,6 +358,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         tokenRefreshTimer?.invalidate()
         computerRefreshTimer = nil
         tokenRefreshTimer = nil
+        telemetryRefreshTask?.cancel()
+        telemetryRefreshTask = nil
         if let preferencesObserver {
             NotificationCenter.default.removeObserver(preferencesObserver)
             self.preferencesObserver = nil
@@ -369,7 +403,52 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     public func refreshStatus() {
         statusState = statusProvider.captureStatusState()
+        if case let .populated(snapshot) = statusState {
+            scheduleBackgroundTelemetryRefresh(fallbackUsage: snapshot.tokenUsage)
+        }
         updateMenuPresentation()
+    }
+
+    private func scheduleBackgroundTelemetryRefresh(fallbackUsage: CLITokenUsageSnapshot) {
+        guard LiveDashboardTelemetryReader.isLiveEnvironment else { return }
+        let targetDate = DashboardWorkspaceStore.todayDateString()
+        telemetryRefreshTask?.cancel()
+        telemetryRefreshTask = Task.detached(priority: .utility) { [weak self] in
+            guard let live = await DashboardBackgroundTelemetryActor.shared.computeMenuBarTelemetry(
+                forDate: targetDate,
+                fallbackUsage: fallbackUsage
+            ) else { return }
+            guard !Task.isCancelled else { return }
+            let entriesByCLI = Dictionary(uniqueKeysWithValues: live.entries.map { ($0.cliFilter.rawValue, $0) })
+            let items = AgentCLIKind.allCases.map { cli -> CLITokenUsageItem in
+                guard let entry = entriesByCLI[cli.rawValue] else {
+                    return CLITokenUsageItem(cli: cli, inputTokens: 0, outputTokens: 0, cacheTokens: 0, isAvailable: false)
+                }
+                return CLITokenUsageItem(
+                    cli: cli,
+                    inputTokens: MenuBarController.menuBarInputTokens(for: entry),
+                    outputTokens: 0,
+                    cacheTokens: entry.cacheTokens,
+                    isAvailable: entry.isAvailable,
+                    interactionCount: entry.interactionCount
+                )
+            }
+            let usage = CLITokenUsageSnapshot(
+                items: items,
+                claudeWeeklyRemainingPercent: fallbackUsage.claudeWeeklyRemainingPercent
+            )
+            let cached = CachedMenuBarTelemetry(
+                dateString: targetDate,
+                usage: usage,
+                entries: live.entries,
+                trends: live.trends
+            )
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.cachedTelemetry = cached
+                self.updateMenuPresentation()
+            }
+        }
     }
 
     public func openPanelForInspection() {
@@ -393,20 +472,24 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         } else {
             panelItem?.view = view
         }
+        let targetMenu = item.menu ?? backingMenu
         if case let .populated(snapshot) = statusState {
             let telemetry = menuBarTelemetry(for: snapshot)
-            item.button?.toolTip = summaryText
+            let titles = Self.summaryTitles(for: snapshot, usage: telemetry.usage)
+            item.button?.toolTip = titles.joined(separator: ", ")
             item.button?.title = MenuBarDisplayPreferences.shared.badgeMetric.formattedStatusBarTitle(
                 snapshot: snapshot.updatingTokenUsage(telemetry.usage, capturedAt: snapshot.tokenCapturedAt),
                 entries: telemetry.entries
             )
+            for (tag, title) in zip(1001...1008, titles) {
+                targetMenu?.item(withTag: tag)?.title = title
+            }
         } else {
             item.button?.toolTip = Self.unavailableSummary
             item.button?.title = ""
-        }
-        let targetMenu = item.menu ?? backingMenu
-        for (tag, title) in zip(1001...1008, summaryTitles) {
-            targetMenu?.item(withTag: tag)?.title = title
+            for tag in 1001...1008 {
+                targetMenu?.item(withTag: tag)?.title = Self.unavailableSummary
+            }
         }
     }
 
@@ -415,16 +498,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             return Self.unavailableSummary
         }
         let usage = menuBarTelemetry(for: snapshot).usage
-        return [
-            Self.cpuSummary(snapshot.cpu),
-            Self.memorySummary(snapshot.memory),
-            Self.storageSummary(snapshot.storage),
-            Self.tokenSummary(usage),
-            Self.cliTokenSummary(cli: .claude, usage: usage),
-            Self.cliTokenSummary(cli: .codex, usage: usage),
-            Self.cliTokenSummary(cli: .copilot, usage: usage),
-            Self.networkSummary(snapshot.network)
-        ].joined(separator: ", ")
+        return Self.summaryTitles(for: snapshot, usage: usage).joined(separator: ", ")
     }
 
     private var summaryTitles: [String] {
@@ -432,7 +506,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             return Array(repeating: Self.unavailableSummary, count: 8)
         }
         let usage = menuBarTelemetry(for: snapshot).usage
-        return [
+        return Self.summaryTitles(for: snapshot, usage: usage)
+    }
+
+    private static func summaryTitles(for snapshot: MenuBarSystemSnapshot, usage: CLITokenUsageSnapshot) -> [String] {
+        [
             Self.cpuSummary(snapshot.cpu),
             Self.memorySummary(snapshot.memory),
             Self.storageSummary(snapshot.storage),
@@ -446,26 +524,21 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func menuBarTelemetry(for snapshot: MenuBarSystemSnapshot) -> (usage: CLITokenUsageSnapshot, entries: [CLICostQuotaEntry]) {
         let targetDate = DashboardWorkspaceStore.todayDateString()
-        guard let live = LiveDashboardTelemetryReader.loadLiveDataset(forDate: targetDate, fallbackUsage: snapshot.tokenUsage) else {
-            return (snapshot.tokenUsage, DashboardWorkspaceStore.deriveCLIEntries(from: snapshot.tokenUsage, forDate: targetDate))
-        }
-        let entriesByCLI = Dictionary(uniqueKeysWithValues: live.entries.map { ($0.cliFilter.rawValue, $0) })
-        let items = AgentCLIKind.allCases.map { cli -> CLITokenUsageItem in
-            guard let entry = entriesByCLI[cli.rawValue] else {
-                return CLITokenUsageItem(cli: cli, inputTokens: 0, outputTokens: 0, cacheTokens: 0, isAvailable: false)
-            }
-            return CLITokenUsageItem(
-                cli: cli,
-                inputTokens: Self.menuBarInputTokens(for: entry),
-                outputTokens: 0,
-                cacheTokens: entry.cacheTokens,
-                isAvailable: entry.isAvailable,
-                interactionCount: entry.interactionCount
+        if let cachedTelemetry, cachedTelemetry.dateString == targetDate {
+            let usage = CLITokenUsageSnapshot(
+                items: cachedTelemetry.usage.items,
+                claudeWeeklyRemainingPercent: snapshot.tokenUsage.claudeWeeklyRemainingPercent
+                    ?? cachedTelemetry.usage.claudeWeeklyRemainingPercent
             )
+            return (usage, cachedTelemetry.entries)
         }
         return (
-            CLITokenUsageSnapshot(items: items, claudeWeeklyRemainingPercent: snapshot.tokenUsage.claudeWeeklyRemainingPercent),
-            live.entries
+            snapshot.tokenUsage,
+            DashboardWorkspaceStore.deriveCLIEntries(
+                from: snapshot.tokenUsage,
+                forDate: targetDate,
+                allowLiveDatasetFallback: false
+            )
         )
     }
 
@@ -579,7 +652,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         )
     }
 
-    internal static func menuBarInputTokens(for entry: CLICostQuotaEntry) -> UInt64 {
+    internal nonisolated static func menuBarInputTokens(for entry: CLICostQuotaEntry) -> UInt64 {
         entry.activeTokens == 0 ? entry.periodTotalTokens : entry.activeTokens
     }
 

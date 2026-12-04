@@ -218,6 +218,7 @@ public final class AIDashQAIntrospectionService {
         let statusEntries = Self.resolveStatusBarCLIEntries(
             snapshot: statusSnapshot,
             selectedDate: store.selectedDateString,
+            cachedEntries: controller?.currentCachedCLIEntries,
             fallback: entries
         )
         let goalState = makeGoalWorkbenchState(from: store.liveEfficiencySummary?.workStatus)
@@ -299,14 +300,21 @@ public final class AIDashQAIntrospectionService {
     private static func resolveStatusBarCLIEntries(
         snapshot: MenuBarSystemSnapshot?,
         selectedDate: String,
+        cachedEntries: [CLICostQuotaEntry]?,
         fallback: [AIDashQACLIEntry]
     ) -> [AIDashQACLIEntry] {
-        guard let snapshot else { return fallback }
-        if LiveDashboardTelemetryReader.isLiveEnvironment,
-           let live = LiveDashboardTelemetryReader.loadLiveDataset(forDate: selectedDate, fallbackUsage: snapshot.tokenUsage) {
-            return live.entries.map(qaEntry(from:))
+        if let cachedEntries, !cachedEntries.isEmpty {
+            return cachedEntries.map(qaEntry(from:))
         }
-        return DashboardWorkspaceStore.deriveCLIEntries(from: snapshot.tokenUsage, forDate: selectedDate).map(qaEntry(from:))
+        if !fallback.isEmpty {
+            return fallback
+        }
+        guard let snapshot else { return fallback }
+        return DashboardWorkspaceStore.deriveCLIEntries(
+            from: snapshot.tokenUsage,
+            forDate: selectedDate,
+            allowLiveDatasetFallback: false
+        ).map(qaEntry(from:))
     }
 
     public func retry() {
