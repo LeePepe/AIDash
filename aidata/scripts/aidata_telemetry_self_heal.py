@@ -1221,7 +1221,10 @@ def _extract_prob(value: Any, field: str) -> float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    return number if math.isfinite(number) and 0 <= number <= 1 else None
+    if not math.isfinite(number) or number < 0:
+        return None
+    upper = 3.0 if field == "score" else 1.0
+    return number if number <= upper else None
 
 
 def _parse_mock_jev(value: Any) -> Mapping[str, Any] | None:
@@ -1240,14 +1243,37 @@ def _parse_mock_jev(value: Any) -> Mapping[str, Any] | None:
         return None
 
 
+def _resolve_falcon_source_key(agent_role: str = "team-lead") -> str | None:
+    for env_key in ("FALCON_SOURCE_KEY", "FALCON_API_KEY", "JEV_API_KEY"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return val
+    try:
+        path = Path.home() / ".config" / "falcon" / "source-keys.json"
+        if path.is_file():
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(parsed, Mapping):
+                for key in (agent_role, "team-lead", "goal-task", "retro-loop"):
+                    val = parsed.get(key)
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+                for val in parsed.values():
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
 def _default_jev_decide(*, state: Mapping[str, Any], questions: Mapping[str, Any], agent_role: str = "team-lead", goal_id: str = LOOP_ID, timeout_sec: float = 1.5, falcon_only: bool = True, mock_response: Any = None) -> Mapping[str, Any] | None:
+    _ = falcon_only
     mock = _parse_mock_jev(mock_response)
     if mock is not None:
         return mock
-    token = os.environ.get("FALCON_API_KEY") or os.environ.get("JEV_API_KEY")
+    token = _resolve_falcon_source_key(agent_role)
     if not token:
         return None
-    request = urllib.request.Request("http://127.0.0.1:19823/v1/systemone", data=json.dumps({"model": "microsoft-decision-1", "state": dict(state), "questions": dict(questions), "falcon_only": falcon_only}).encode(), headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "X-Falcon-Agent": agent_role, "X-Falcon-Run-ID": goal_id}, method="POST")
+    request = urllib.request.Request("http://127.0.0.1:19823/v1/systemone", data=json.dumps({"model": "microsoft-decision-1", "state": dict(state), "questions": dict(questions)}).encode(), headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "X-Falcon-Agent": agent_role, "X-Falcon-Run-ID": goal_id}, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout_sec) as response:
             result = json.loads(response.read().decode())
@@ -1263,7 +1289,43 @@ def evaluate_jev_decision(collected: Mapping[str, Any], *, mock_jev_json: Any = 
     high_medium = any(str(item.get("severity") or "").lower() in {"high", "medium"} for item in residuals) or str(collected.get("severity") or "").lower() in {"high", "medium"}
     fallback_actionable = bool(residuals) and high_medium
     state = {"loop_id": LOOP_ID, "delta_count": len(residuals), "severity": str(collected.get("severity") or "low"), "anomaly_kinds": sorted({str(item.get("kind")) for item in residuals})}
-    questions = {"actionable_probability": {"type": "noul"}, "delivery_route": {"type": "choice"}, "delivery_route_match": {"type": "noul"}, "urgency_score": {"type": "score"}}
+    questions = {
+        "actionable_probability": {
+            "type": "noul",
+            "instructions": "Is there a residual telemetry anomaly requiring human review or automated intervention?",
+            "criteria": {
+                "true": "Residual anomalies require attention or intervention.",
+                "false": "Noise or transient drift that can be ignored.",
+            },
+        },
+        "delivery_route": {
+            "type": "choice",
+            "instructions": "Select the best delivery route for these residual telemetry anomalies.",
+            "criteria": {
+                "dual_zone_issue": "File or update a Dual-Zone Linear/Multica issue for review.",
+                "autopilot_trigger": "Trigger the automated telemetry self-heal autopilot.",
+                "ignore": "No delivery needed; ignore benign drift.",
+            },
+        },
+        "delivery_route_match": {
+            "type": "noul",
+            "instructions": "Does the selected delivery route appropriately match the severity and kind of anomalies?",
+            "criteria": {
+                "true": "The delivery route matches the anomaly severity.",
+                "false": "The delivery route does not match.",
+            },
+        },
+        "urgency_score": {
+            "type": "score",
+            "instructions": "Rate the urgency of addressing the residual telemetry anomalies.",
+            "criteria": [
+                "0 - None: no action needed.",
+                "1 - Low: minor drift, review during routine patrol.",
+                "2 - Medium: noticeable telemetry gap or stale table.",
+                "3 - High: critical data loss or broken pipeline.",
+            ],
+        },
+    }
     try:
         response = (jev_fn or _default_jev_decide)(state=state, questions=questions, agent_role="team-lead", goal_id=LOOP_ID, timeout_sec=1.5, falcon_only=True, mock_response=_parse_mock_jev(mock_jev_json))
     except Exception:  # noqa: BLE001 - Jev is an optional bounded decision service
