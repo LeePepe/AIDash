@@ -1572,6 +1572,31 @@ struct TK3SnapshotRenderTests {
         }
     }
 
+    @Test("Session subtitles prioritize sanitized work summaries over skill names")
+    func sessionSubtitlePrioritizesRealWork() {
+        let session = WorkStatusSessionReceipt(
+            sessionUID: "summary-session",
+            sessionIDShort: "summary",
+            summaryLabel: "  修复 M1 编排与 SKILL.md 调用  ",
+            skillsUsed: [WorkStatusSessionSkillTouch(skill: "team-lead")]
+        )
+        #expect(WorkStatusFormatter.sessionSubtitle(session) == "修复 阶段 编排与 技能主文档 调用")
+    }
+
+    @Test("Missing session summaries fall back to at most two skill names", arguments: [nil, "", " \n\t "] as [String?])
+    func sessionSubtitleFallsBackToSkills(summary: String?) {
+        let session = WorkStatusSessionReceipt(
+            sessionUID: "fallback-session",
+            sessionIDShort: "fallback",
+            summaryLabel: summary,
+            skillsUsed: ["team-lead", "my-designer", "code-review"].map { WorkStatusSessionSkillTouch(skill: $0) }
+        )
+        #expect(WorkStatusFormatter.sessionSubtitle(session) == "team-lead · my-designer")
+        #expect(WorkStatusFormatter.sessionSubtitle(WorkStatusSessionReceipt(
+            sessionUID: "empty-session", sessionIDShort: "empty", summaryLabel: summary
+        )) == nil)
+    }
+
     @Test("GoalWorkStreamWorkbenchView and SessionWorkReceiptSheet enforce 3-Section navigation and zero bare internal codes")
     func goalWorkStreamPlainLanguageAndReceiptSheetAccessibility() throws {
         #expect(DashboardWorkspaceSection.primaryNavigationSections == [
