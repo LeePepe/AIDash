@@ -782,38 +782,24 @@ public final class LiveMenuBarSystemStatusProvider: MenuBarSystemStatusProviding
     }
     private func captureGateway() -> GatewayStatusSnapshot {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return GatewayStatusSnapshot() }
-        let home = Self.realUserHomeDirectoryURL()
-        let magpieConfig = home.appendingPathComponent(".config/magpie")
-        let ravenSupport = home.appendingPathComponent("Library/Application Support/raven")
-        let falcon = home.appendingPathComponent("Library/Application Support/Falcon/falcon.sqlite")
-        let magpieUp = portOpen(3425)
-            || runningProcess(named: "magpie")
-            || fileExists(at: magpieConfig.appendingPathComponent("served.json"))
-            || fileExists(at: magpieConfig.appendingPathComponent("quotas.json"))
-        let served = magpieConfig.appendingPathComponent("served.json")
-        let ravenUp = portOpen(7024)
-            || fileContains(served, substring: "raven")
-            || fileExists(at: ravenSupport.appendingPathComponent("raven.db"))
-            || fileExists(at: ravenSupport.appendingPathComponent("clean/raven.db"))
-            || fileExists(at: home.appendingPathComponent("Development/AIDash/aidata/L2_normalize/clean/raven.db"))
-        let falconUp = portOpen(19823)
-            || runningProcess(named: "Falcon")
-            || fileExists(at: falcon)
-            || fileExists(at: home.appendingPathComponent("Library/Application Support/Falcon/instance.lock"))
-        let requests = readSQLiteCount(path: falcon.path, query: "SELECT COUNT(*) FROM requests WHERE received_at >= (strftime('%s','now') - 978307200 - 86400);")
-            ?? readSQLiteCount(path: falcon.path, query: "SELECT COUNT(*) FROM requests WHERE created_at >= datetime('now','-1 day');")
+        let falcon = Self.realUserHomeDirectoryURL().appendingPathComponent("Library/Application Support/Falcon/falcon.sqlite")
+        return captureGatewayStatus(falconDatabaseURL: falcon, isPortOpen: portOpen, isProcessRunning: runningProcess(named:))
+    }
+    internal func captureGatewayStatus(
+        falconDatabaseURL: URL,
+        isPortOpen: (UInt16) -> Bool,
+        isProcessRunning: (String) -> Bool
+    ) -> GatewayStatusSnapshot {
+        let magpieUp = isPortOpen(3425) || isProcessRunning("magpie")
+        let ravenUp = isPortOpen(7024) || isProcessRunning("raven")
+        let falconUp = isPortOpen(19823) || isProcessRunning("Falcon")
+        let requests = readSQLiteCount(path: falconDatabaseURL.path, query: "SELECT COUNT(*) FROM requests WHERE received_at >= (strftime('%s','now') - 86400);")
+            ?? readSQLiteCount(path: falconDatabaseURL.path, query: "SELECT COUNT(*) FROM requests WHERE created_at >= datetime('now','-1 day');")
             ?? 0
-        let starred = readSQLiteCount(path: falcon.path, query: "SELECT COUNT(*) FROM requests WHERE json_extract(summary_json, '$.starredAt') IS NOT NULL OR review_state = 'starred';")
-            ?? readSQLiteCount(path: falcon.path, query: "SELECT COUNT(*) FROM requests WHERE starredAt IS NOT NULL;")
+        let starred = readSQLiteCount(path: falconDatabaseURL.path, query: "SELECT COUNT(*) FROM requests WHERE json_extract(summary_json, '$.starredAt') IS NOT NULL OR review_state = 'starred';")
+            ?? readSQLiteCount(path: falconDatabaseURL.path, query: "SELECT COUNT(*) FROM requests WHERE starredAt IS NOT NULL;")
             ?? 0
         return GatewayStatusSnapshot(magpieUp: magpieUp, ravenUp: ravenUp, falconUp: falconUp, jevRequests24h: requests, jevStarredCount: starred)
-    }
-    private func fileExists(at url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url.path)
-    }
-    private func fileContains(_ url: URL, substring: String) -> Bool {
-        guard let contents = try? String(contentsOf: url, encoding: .utf8) else { return false }
-        return contents.localizedCaseInsensitiveContains(substring)
     }
     private func runningProcess(named name: String) -> Bool {
         var pids = [pid_t](repeating: 0, count: 2048)
