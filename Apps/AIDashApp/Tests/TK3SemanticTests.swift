@@ -1327,11 +1327,22 @@ struct TK3SnapshotRenderTests {
 
     private func collectAccessibilityStrings(from element: Any) -> [String] {
         var result: [String] = []
-        if let ax = element as? any NSAccessibilityProtocol {
-            if let label = ax.accessibilityLabel(), !label.isEmpty { result.append(label) }
-            if let strVal = ax.accessibilityValue() as? String, !strVal.isEmpty { result.append(strVal) }
-            for child in ax.accessibilityChildren() ?? [] {
-                result.append(contentsOf: collectAccessibilityStrings(from: child))
+        if let obj = element as? NSObject {
+            if let ax = element as? any NSAccessibilityProtocol {
+                if let label = ax.accessibilityLabel(), !label.isEmpty { result.append(label) }
+                if let strVal = ax.accessibilityValue() as? String, !strVal.isEmpty { result.append(strVal) }
+                for child in ax.accessibilityChildren() ?? [] {
+                    result.append(contentsOf: collectAccessibilityStrings(from: child))
+                }
+            } else if obj.responds(to: NSSelectorFromString("accessibilityLabel")) {
+                if let label = obj.value(forKey: "accessibilityLabel") as? String, !label.isEmpty {
+                    result.append(label)
+                }
+                if let children = obj.value(forKey: "accessibilityChildren") as? [Any] {
+                    for child in children {
+                        result.append(contentsOf: collectAccessibilityStrings(from: child))
+                    }
+                }
             }
         }
         if let view = element as? NSView {
@@ -1792,6 +1803,435 @@ struct TK3SnapshotRenderTests {
         )
         #expect(sixLayerPanel.anomalousLayers.count == 1)
         #expect(sixLayerPanel.healthyLayers.count == 1)
+    }
+
+    @Test("CapabilityRadarSnapshot decodes normalized and raw v1 schemas, preserves unavailable work layer nil, and renders dark/light workbenches cleanly")
+    func capabilityRadarDecodesNormalizedAndRawAndRendersCleanly() throws {
+        let forbiddenCodeRegex = try NSRegularExpression(
+            pattern: #"\b(?:S(?:[1-9]|1[0-2])|M[1-5]|E[1-9][a-z]?|L[0-3]|R[1-4](?:_[A-Za-z0-9_]+)?|H[1-5](?:_[A-Za-z0-9_]+)?|HZN[1-5](?:_[A-Za-z0-9_]+)?)(?!-[A-Za-z0-9])\b"#
+        )
+        let forbiddenCLIWordRegex = try NSRegularExpression(
+            pattern: #"\b(?:python3|skill_contract\.py|skill_retro\.py|agent_retro\.py|session_id|SKILL\.md|inspector)\b"#,
+            options: [.caseInsensitive]
+        )
+
+        // 0. Verify pseudo-skill guard rejects "unmeasured" and retired "speckit-*" slugs
+        let retiredSpeckit = [
+            "speckit-agent-context-update", "speckit-analyze", "speckit-checklist",
+            "speckit-clarify", "speckit-constitution", "speckit-converge",
+            "speckit-implement", "speckit-plan", "speckit-specify",
+            "speckit-tasks", "speckit-taskstoissues",
+        ]
+        #expect(SkillsPseudoSkillGuard.isPseudoSkill("unmeasured"))
+        for slug in retiredSpeckit {
+            #expect(SkillsPseudoSkillGuard.isPseudoSkill(slug), "Expected \(slug) to be filtered by SkillsPseudoSkillGuard")
+        }
+
+        // 1. Decode normalized capability_radar block (as emitted by capability_radar_bridge.py)
+        let nowISO = ISO8601DateFormatter().string(from: Date())
+        let normalizedRadarDict: [String: Any] = [
+            "schema_version": "capability-radar/v1",
+            "status": "observed",
+            "generated_at": nowISO,
+            "as_of": nowISO,
+            "reason": NSNull(),
+            "inventory_layers": [
+                "canonical_global": ["status": "observed", "count": 33, "synced_count": 33],
+                "repo_local": ["status": "observed", "count": 18, "scanned_repo_count": 21],
+                "work_job": ["status": "unavailable", "count": NSNull(), "reason": "work_host_offline_or_unmounted"],
+                "host_managed": ["status": "observed", "count": 6],
+                "linked_collected_tools": ["status": "observed", "repo_count": 21, "note_count": 13],
+            ],
+            "workflow_readiness": [
+                "status": "observed",
+                "total_nodes": 40,
+                "by_lamp": ["green": 10, "yellow": 19, "orange": 7, "red": 4],
+                "by_readiness": ["closed_loop": 27, "partial": 9, "unmapped_stub": 4],
+                "broken_edges_total": 16,
+                "broken_edges_open": 16,
+                "broken_edges": [
+                    [
+                        "edge_id": "TK-01",
+                        "edge_spec": "节点 4a 个人轨→节点 3",
+                        "owned_paths": "~/Development/user-skills",
+                        "acceptance_gate": "统一分流校验",
+                        "probe_status": "open",
+                    ],
+                ],
+                "sub_workflows_total": 6,
+                "loops_total": 7,
+                "loops_backlog": 3,
+                "topics_count": 32,
+                "topics_by_coverage": ["covered": 26, "workflow_only": 5, "gap": 1],
+            ],
+            "bare_chat_30d": [
+                "status": "observed",
+                "window_days": 30,
+                "window_start": "2026-11-05T01:00:21Z",
+                "window_end": nowISO,
+                "measured_sessions": 1669,
+                "confirmed_bare_sessions": 48,
+                "confirmed_bare_turns": 330,
+                "confirmed_bare_tokens": 1_742_179_854,
+                "multica_boilerplate_filtered": 264,
+                "unattributed_turns": 22,
+                "unattributed_sessions": 0,
+                "unattributed_requests": 98_075,
+                "isolation_note": "未支持技能归因的采集源已单独隔离，不计入无技能裸聊统计",
+                "hotspots": [
+                    ["bucket_id": "learning-and-blog", "bucket_kind": "m2_topic", "mapped_topic_id": "learning-and-blog", "session_count": 30, "turn_count": 161, "total_tokens": 850_033_835, "bound_skills_count": 4, "hits_weak_node": false, "orthogonal_candidate_signal": false],
+                    ["bucket_id": "unscoped-workspace", "bucket_kind": "unscoped", "mapped_topic_id": NSNull(), "session_count": 5, "turn_count": 34, "total_tokens": 192_000_000, "bound_skills_count": 0, "hits_weak_node": true, "orthogonal_candidate_signal": true],
+                    ["bucket_id": "skills-workflow", "bucket_kind": "m2_topic", "mapped_topic_id": "skills-workflow", "session_count": 4, "turn_count": 28, "total_tokens": 140_000_000, "bound_skills_count": 6, "hits_weak_node": false, "orthogonal_candidate_signal": false],
+                ],
+            ],
+        ]
+        let normalizedData = try JSONSerialization.data(withJSONObject: normalizedRadarDict)
+        let normalizedSnap = try JSONDecoder().decode(CapabilityRadarSnapshot.self, from: normalizedData)
+        #expect(normalizedSnap.schemaVersion == "capability-radar/v1")
+        #expect(normalizedSnap.status == "observed")
+        #expect(normalizedSnap.isAvailable)
+        #expect(normalizedSnap.inventoryLayers.canonicalGlobal.count == 33)
+        #expect(normalizedSnap.inventoryLayers.canonicalGlobal.syncedCount == 33)
+        #expect(normalizedSnap.inventoryLayers.repoLocal.count == 18)
+        #expect(normalizedSnap.inventoryLayers.workJob.status == "unavailable")
+        #expect(normalizedSnap.inventoryLayers.workJob.count == nil)
+        #expect(normalizedSnap.inventoryLayers.hostManaged.count == 6)
+        #expect(normalizedSnap.inventoryLayers.linkedCollectedTools.repoCount == 21)
+        #expect(normalizedSnap.workflowReadiness.totalNodes == 40)
+        #expect(normalizedSnap.workflowReadiness.greenNodes == 10)
+        #expect(normalizedSnap.workflowReadiness.yellowNodes == 19)
+        #expect(normalizedSnap.workflowReadiness.orangeNodes == 7)
+        #expect(normalizedSnap.workflowReadiness.redNodes == 4)
+        #expect(normalizedSnap.workflowReadiness.brokenEdgesOpen == 16)
+        #expect(normalizedSnap.workflowReadiness.topicsCovered == 26)
+        #expect(normalizedSnap.workflowReadiness.topicsCount == 32)
+        #expect(normalizedSnap.workflowReadiness.loopsTotal == 7)
+        #expect(normalizedSnap.bareChat30d.confirmedBareSessions == 48)
+        #expect(normalizedSnap.bareChat30d.confirmedBareTurns == 330)
+        #expect(normalizedSnap.bareChat30d.unattributedRequests == 98_075)
+        #expect(normalizedSnap.bareChat30d.hotspots.count == 3)
+
+        // 2. Decode raw capability-radar/v1 JSON directly via loadCapabilityRadarSnapshot & loadLiveEfficiencySummary fallback
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("aidash-cap-radar-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let rawRadarDir = home.appendingPathComponent(".local/state/workflow-hub", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawRadarDir, withIntermediateDirectories: true)
+
+        let personalPath = "/" + "Users" + "/fixture-owner/repo"
+        let rawRadarDict: [String: Any] = [
+            "schema_version": "capability-radar/v1",
+            "generated_at": nowISO,
+            "coverage_and_freshness": [
+                "layer1_canonical_skills": ["status": "observed"],
+                "layer2_repo_local_skills": ["status": "observed"],
+                "layer3_work_job_skills": ["status": "unavailable", "reason": "work_host_offline_or_unmounted"],
+                "layer4_host_managed_skills": ["status": "observed"],
+                "linked_collected_tools": ["status": "observed"],
+                "workflow_nodes_catalog": ["status": "observed"],
+                "m2_domain_map": ["status": "observed"],
+                "aidata_warehouse": ["status": "observed"],
+            ],
+            "inventory": [
+                "layer1_canonical_skills": [
+                    "collection_status": "observed",
+                    "count": 33,
+                    "skills": (0..<33).map { _ in ["cli_mirror_synced": true] },
+                ],
+                "layer2_repo_local_skills": ["collection_status": "observed", "count": 18, "scanned_repo_count": 21],
+                "layer3_work_job_skills": ["collection_status": "unavailable", "count": NSNull(), "reason": "work_host_offline_or_unmounted"],
+                "layer4_host_managed_skills": ["collection_status": "observed", "count": 6],
+                "linked_collected_tools": ["collection_status": "observed", "repo_count": 21, "note_count": 13],
+            ],
+            "nodes_and_edges": [
+                "summary_counts": [
+                    "total_nodes": 40,
+                    "by_lamp": ["green": 10, "yellow": 19, "orange": 7, "red": 4],
+                    "by_internal_readiness": ["closed_loop": 27, "partial": 9, "unmapped_stub": 4],
+                    "broken_edges_total": 16,
+                    "broken_edges_open": 16,
+                    "sub_workflows_total": 6,
+                    "self_evolution_loops_total": 7,
+                    "self_evolution_loops_backlog": 3,
+                ],
+                "broken_edges": [
+                    [
+                        "edge_id": "TK-01",
+                        "edge_spec": "E4a Personal轨→E3/E2回流",
+                        "owned_paths": personalPath,
+                        "acceptance_gate": "S1 S12 M5 E9 L0 L3 R4_gate H5_rule HZN5_rule",
+                        "probe_status": "open",
+                    ],
+                ],
+            ],
+            "topic_join_matrix": [
+                "topic_count": 32,
+                "summary_by_coverage": ["covered": 26, "workflow_only": 5, "gap": 1],
+            ],
+            "bare_chat_gaps": [
+                "collection_status": "observed",
+                "window_days": 30,
+                "window_start": "2026-11-05T01:00:21Z",
+                "window_end": nowISO,
+                "confirmed_bare_sessions": [
+                    "session_count": 48,
+                    "turn_count": 330,
+                    "total_tokens": 1_742_179_854,
+                    "measured_sessions_in_window": 1669,
+                    "multica_boilerplate_filtered": 264,
+                ],
+                "unattributed_telemetry": [
+                    "unattributed_turn_count": 22,
+                    "unattributed_session_count": 0,
+                    "unattributed_request_count": 98_075,
+                ],
+                "hotspots": [
+                    ["bucket_id": "learning-and-blog", "bucket_kind": "m2_topic", "mapped_topic_id": "learning-and-blog", "session_count": 30, "turn_count": 161, "total_tokens": 850_033_835, "bound_skills_count": 4, "hits_weak_node": false, "orthogonal_candidate_signal": false],
+                ],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: rawRadarDict).write(
+            to: rawRadarDir.appendingPathComponent("capability-radar.json")
+        )
+        let directLoaded = try #require(LiveDashboardTelemetryReader.loadCapabilityRadarSnapshot(homeURL: home))
+        #expect(directLoaded.isAvailable)
+        #expect(directLoaded.inventoryLayers.canonicalGlobal.count == 33)
+        #expect(directLoaded.inventoryLayers.canonicalGlobal.syncedCount == 33)
+        #expect(directLoaded.inventoryLayers.workJob.count == nil)
+        #expect(directLoaded.bareChat30d.confirmedBareSessions == 48)
+        #expect(directLoaded.bareChat30d.unattributedRequests == 98_075)
+        let scrubbedEdge = try #require(directLoaded.workflowReadiness.brokenEdges.first)
+        #expect(!scrubbedEdge.ownedPaths.contains("fixture-owner"))
+        for field in [scrubbedEdge.edgeID, scrubbedEdge.edgeSpec, scrubbedEdge.ownedPaths, scrubbedEdge.acceptanceGate, scrubbedEdge.probeStatus] {
+            #expect(forbiddenCodeRegex.matches(in: field, range: NSRange(field.startIndex..<field.endIndex, in: field)).isEmpty, "Unsanitized code in broken edge: \(field)")
+        }
+
+        let liveSummary = try #require(LiveDashboardTelemetryReader.loadLiveEfficiencySummary(homeURL: home))
+        #expect(liveSummary.capabilityRadar?.isAvailable == true)
+        #expect(liveSummary.capabilityRadar?.bareChat30d.confirmedBareSessions == 48)
+
+        // 3. Render SkillsRoiDiagnosticsCardView & GoalWorkStreamWorkbenchView for BOTH observed & unavailable radar in dark/light
+        var denseObj = try #require(JSONSerialization.jsonObject(with: Data(TK3Fixtures.skillsRoiDenseJSON.utf8)) as? [String: Any])
+        denseObj["capability_radar"] = normalizedRadarDict
+        let observedSkillsReport = try JSONDecoder().decode(SkillsRoiReport.self, from: JSONSerialization.data(withJSONObject: denseObj))
+        #expect(observedSkillsReport.capabilityRadar?.isAvailable == true)
+
+        let unavailableRadar = CapabilityRadarSnapshot.unavailable(reason: "source_unavailable")
+        #expect(!unavailableRadar.isAvailable)
+        #expect(unavailableRadar.inventoryLayers.workJob.count == nil)
+
+        var unavailDenseObj = try #require(JSONSerialization.jsonObject(with: Data(TK3Fixtures.skillsRoiDenseJSON.utf8)) as? [String: Any])
+        unavailDenseObj["capability_radar"] = [
+            "schema_version": "capability-radar/v1",
+            "status": "unavailable",
+            "reason": "source_unavailable",
+        ]
+        let unavailableSkillsReport = try JSONDecoder().decode(SkillsRoiReport.self, from: JSONSerialization.data(withJSONObject: unavailDenseObj))
+        #expect(unavailableSkillsReport.capabilityRadar?.isAvailable == false)
+
+        let previewGoalSnap = Tab3GoalWorkStreamSections.makePreviewSnapshot(from: AIDashPreviewSampleData.fallback())
+        let observedGoalSnap = WorkStatusWorkbenchSnapshot(
+            windowCST: previewGoalSnap.windowCST,
+            windowStart: previewGoalSnap.windowStart,
+            windowEnd: previewGoalSnap.windowEnd,
+            sourceAsOf: previewGoalSnap.sourceAsOf,
+            sampleSize: previewGoalSnap.sampleSize,
+            coverageStatus: previewGoalSnap.coverageStatus,
+            pulse: previewGoalSnap.pulse,
+            trendSummary: previewGoalSnap.trendSummary,
+            timeSeries: previewGoalSnap.timeSeries,
+            skillVersionCohorts: previewGoalSnap.skillVersionCohorts,
+            repoDeliveredGroups: previewGoalSnap.repoDeliveredGroups,
+            goals: previewGoalSnap.goals,
+            capabilityRadar: normalizedSnap
+        )
+        let unavailableGoalSnap = WorkStatusWorkbenchSnapshot(
+            windowCST: previewGoalSnap.windowCST,
+            windowStart: previewGoalSnap.windowStart,
+            windowEnd: previewGoalSnap.windowEnd,
+            sourceAsOf: previewGoalSnap.sourceAsOf,
+            sampleSize: previewGoalSnap.sampleSize,
+            coverageStatus: previewGoalSnap.coverageStatus,
+            pulse: previewGoalSnap.pulse,
+            trendSummary: previewGoalSnap.trendSummary,
+            timeSeries: previewGoalSnap.timeSeries,
+            skillVersionCohorts: previewGoalSnap.skillVersionCohorts,
+            repoDeliveredGroups: previewGoalSnap.repoDeliveredGroups,
+            goals: previewGoalSnap.goals,
+            capabilityRadar: unavailableRadar
+        )
+
+        let explicitRenderDir = ProcessInfo.processInfo.environment["AIDASH_TK3_SCREENSHOT_DIR"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_AIDASH_TK3_SCREENSHOT_DIR"]
+        let isTempRender = (explicitRenderDir == nil)
+        let renderOutput = explicitRenderDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("aidash-cap-renders-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            if isTempRender {
+                try? FileManager.default.removeItem(at: renderOutput)
+            }
+        }
+        try FileManager.default.createDirectory(at: renderOutput, withIntermediateDirectories: true)
+
+        func hostAndCollectText<V: View>(
+            _ rootView: V,
+            appearance: NSAppearance,
+            size: NSSize = NSSize(width: 1080, height: 980)
+        ) -> (hosting: NSHostingView<V>, text: String) {
+            let window = NSWindow(
+                contentRect: NSRect(origin: CGPoint(x: -10_000, y: -10_000), size: size),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = appearance
+            let hosting = NSHostingView(rootView: rootView)
+            hosting.appearance = appearance
+            window.contentView = hosting
+            window.setContentSize(size)
+            hosting.frame = NSRect(origin: .zero, size: size)
+            hosting.layoutSubtreeIfNeeded()
+            appearance.performAsCurrentDrawingAppearance {
+                hosting.displayIfNeeded()
+            }
+            let ax = collectAccessibilityStrings(from: hosting)
+            let ui = descendantViews(of: hosting).compactMap { view -> String? in
+                if let tf = view as? NSTextField, !tf.stringValue.isEmpty { return tf.stringValue }
+                if let btn = view as? NSButton, !btn.title.isEmpty { return btn.title }
+                return nil
+            }
+            let combined = (ax + ui).joined(separator: " ")
+            window.contentView = nil
+            window.close()
+            return (hosting, combined)
+        }
+
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let appearance = try #require(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
+            let suffix = scheme == .dark ? "dark" : "light"
+
+            // Observed Skills workbench
+            let obsSkillsSummary = LiveDashboardTelemetryReader.LiveEfficiencySummary(
+                skillsROI: observedSkillsReport,
+                capabilityRadar: normalizedSnap
+            )
+            let obsSkillsRecorder = DashboardGeometryRecorder()
+            let obsSkillsRoot = SkillsRoiDiagnosticsCardView(summary: obsSkillsSummary)
+                .frame(width: 1040, alignment: .topLeading)
+                .padding(16)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(Theme.system.neutrals.bg)
+                .environment(\.colorScheme, scheme)
+                .environment(\.dashboardGeometryRecorder, obsSkillsRecorder)
+                .coordinateSpace(name: "cap-skills-\(suffix)")
+            var skillsImage: NSImage?
+            appearance.performAsCurrentDrawingAppearance {
+                let renderer = ImageRenderer(content: obsSkillsRoot)
+                renderer.scale = 2
+                skillsImage = renderer.nsImage
+            }
+            let sImg = try #require(skillsImage)
+            let sTiff = try #require(sImg.tiffRepresentation)
+            let sRep = try #require(NSBitmapImageRep(data: sTiff))
+            let sPNG = try #require(sRep.representation(using: .png, properties: [:]))
+            try sPNG.write(to: renderOutput.appendingPathComponent("skills-capability-\(suffix).png"))
+
+            let (_, obsSkillsAX) = hostAndCollectText(obsSkillsRoot, appearance: appearance)
+            let obsSkillsBannerText = SkillsRoiDiagnosticsCardView.capabilityRadarSummaryText(normalizedSnap)
+            let combinedObsSkillsText = [obsSkillsBannerText, obsSkillsAX].filter { !$0.isEmpty }.joined(separator: " ")
+            #expect(obsSkillsRecorder.samples.contains { $0.id == "skills-capability-radar-strip" })
+            #expect(obsSkillsRecorder.samples.filter { $0.role == "segmented" }.count == 1)
+            let forbiddenIDs: Set<String> = ["skills-four-layer-pulse", "skills-inspector-detail", "skills-primary-detail", "inspector-file-skill-md", "inspector-collapse"]
+            #expect(Set(obsSkillsRecorder.samples.map(\.id)).isDisjoint(with: forbiddenIDs))
+            #expect(combinedObsSkillsText.contains("33"))
+            #expect(combinedObsSkillsText.contains("48"))
+            #expect(combinedObsSkillsText.contains("暂未采集") || combinedObsSkillsText.contains("Not Collected"))
+            #expect(!combinedObsSkillsText.contains("工作端 0"))
+            #expect(forbiddenCodeRegex.matches(in: combinedObsSkillsText, range: NSRange(combinedObsSkillsText.startIndex..<combinedObsSkillsText.endIndex, in: combinedObsSkillsText)).isEmpty, "Forbidden code in Skills AX: \(combinedObsSkillsText)")
+            #expect(forbiddenCLIWordRegex.matches(in: combinedObsSkillsText, range: NSRange(combinedObsSkillsText.startIndex..<combinedObsSkillsText.endIndex, in: combinedObsSkillsText)).isEmpty, "Forbidden CLI word in Skills AX: \(combinedObsSkillsText)")
+
+            // Unavailable Skills workbench
+            let unavailSkillsSummary = LiveDashboardTelemetryReader.LiveEfficiencySummary(
+                skillsROI: unavailableSkillsReport,
+                capabilityRadar: unavailableRadar
+            )
+            let unavailSkillsRecorder = DashboardGeometryRecorder()
+            let (_, unavailSkillsAX) = hostAndCollectText(
+                SkillsRoiDiagnosticsCardView(summary: unavailSkillsSummary)
+                    .frame(width: 1040, alignment: .topLeading)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.dashboardGeometryRecorder, unavailSkillsRecorder)
+                    .coordinateSpace(name: "cap-skills-unavail-\(suffix)"),
+                appearance: appearance
+            )
+            let combinedUnavailSkillsText = [SkillsRoiDiagnosticsCardView.capabilityRadarSummaryText(unavailableRadar), unavailSkillsAX]
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            #expect(unavailSkillsRecorder.samples.contains { $0.id == "skills-capability-radar-unavailable" })
+            #expect(combinedUnavailSkillsText.contains("暂未采集") || combinedUnavailSkillsText.contains("Not collected"))
+            #expect(forbiddenCodeRegex.matches(in: combinedUnavailSkillsText, range: NSRange(combinedUnavailSkillsText.startIndex..<combinedUnavailSkillsText.endIndex, in: combinedUnavailSkillsText)).isEmpty)
+            #expect(forbiddenCLIWordRegex.matches(in: combinedUnavailSkillsText, range: NSRange(combinedUnavailSkillsText.startIndex..<combinedUnavailSkillsText.endIndex, in: combinedUnavailSkillsText)).isEmpty)
+
+            // Observed Goal workbench
+            let obsGoalSummary = LiveDashboardTelemetryReader.LiveEfficiencySummary(
+                workStatus: observedGoalSnap,
+                capabilityRadar: normalizedSnap
+            )
+            let obsGoalRecorder = DashboardGeometryRecorder()
+            let obsGoalRoot = GoalWorkStreamWorkbenchView(summary: obsGoalSummary)
+                .frame(width: 1040, alignment: .topLeading)
+                .padding(16)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(Theme.system.neutrals.bg)
+                .environment(\.colorScheme, scheme)
+                .environment(\.dashboardGeometryRecorder, obsGoalRecorder)
+                .coordinateSpace(name: "cap-goal-\(suffix)")
+            var goalImage: NSImage?
+            appearance.performAsCurrentDrawingAppearance {
+                let renderer = ImageRenderer(content: obsGoalRoot)
+                renderer.scale = 2
+                goalImage = renderer.nsImage
+            }
+            let gImg = try #require(goalImage)
+            let gTiff = try #require(gImg.tiffRepresentation)
+            let gRep = try #require(NSBitmapImageRep(data: gTiff))
+            let gPNG = try #require(gRep.representation(using: .png, properties: [:]))
+            try gPNG.write(to: renderOutput.appendingPathComponent("goal-workbench-capability-\(suffix).png"))
+
+            let (_, obsGoalAX) = hostAndCollectText(obsGoalRoot, appearance: appearance)
+            let combinedObsGoalText = [GoalWorkStreamWorkbenchView.capabilityReadinessSummaryText(normalizedSnap), obsGoalAX]
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            #expect(obsGoalRecorder.samples.contains { $0.id == "work-capability-readiness-strip" })
+            #expect(combinedObsGoalText.contains("40"))
+            #expect(combinedObsGoalText.contains("16"))
+            #expect(combinedObsGoalText.contains("26/32"))
+            #expect(forbiddenCodeRegex.matches(in: combinedObsGoalText, range: NSRange(combinedObsGoalText.startIndex..<combinedObsGoalText.endIndex, in: combinedObsGoalText)).isEmpty, "Forbidden code in Goal AX: \(combinedObsGoalText)")
+            #expect(forbiddenCLIWordRegex.matches(in: combinedObsGoalText, range: NSRange(combinedObsGoalText.startIndex..<combinedObsGoalText.endIndex, in: combinedObsGoalText)).isEmpty, "Forbidden CLI word in Goal AX: \(combinedObsGoalText)")
+
+            // Unavailable Goal workbench
+            let unavailGoalSummary = LiveDashboardTelemetryReader.LiveEfficiencySummary(
+                workStatus: unavailableGoalSnap,
+                capabilityRadar: unavailableRadar
+            )
+            let unavailGoalRecorder = DashboardGeometryRecorder()
+            let (_, unavailGoalAX) = hostAndCollectText(
+                GoalWorkStreamWorkbenchView(summary: unavailGoalSummary)
+                    .frame(width: 1040, alignment: .topLeading)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.dashboardGeometryRecorder, unavailGoalRecorder)
+                    .coordinateSpace(name: "cap-goal-unavail-\(suffix)"),
+                appearance: appearance
+            )
+            let combinedUnavailGoalText = [GoalWorkStreamWorkbenchView.capabilityReadinessSummaryText(unavailableRadar), unavailGoalAX]
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            #expect(unavailGoalRecorder.samples.contains { $0.id == "work-capability-readiness-unavailable" })
+            #expect(combinedUnavailGoalText.contains("暂未采集") || combinedUnavailGoalText.contains("not yet collected"))
+            #expect(!combinedUnavailGoalText.contains("0/0"))
+            #expect(forbiddenCodeRegex.matches(in: combinedUnavailGoalText, range: NSRange(combinedUnavailGoalText.startIndex..<combinedUnavailGoalText.endIndex, in: combinedUnavailGoalText)).isEmpty)
+            #expect(forbiddenCLIWordRegex.matches(in: combinedUnavailGoalText, range: NSRange(combinedUnavailGoalText.startIndex..<combinedUnavailGoalText.endIndex, in: combinedUnavailGoalText)).isEmpty)
+        }
     }
 }
 #endif

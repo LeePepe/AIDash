@@ -1365,6 +1365,9 @@ public struct GoalWorkStreamWorkbenchView: View {
             if isLoading || snap.coverageStatus == "partial" {
                 partialOrLoadingStrip(snap)
             }
+            if let radar = snap.capabilityRadar ?? summary?.capabilityRadar {
+                workflowCapabilityReadinessStrip(radar)
+            }
             topDualTrackConvergenceHeader(snap)
             filterAndLegendBar(snap: snap, visibleCount: partition.visibleAssignedCount)
             if let activeCohort = partition.activeCohort {
@@ -1379,6 +1382,31 @@ public struct GoalWorkStreamWorkbenchView: View {
                 threeTierDeflattenedStream(partition: partition)
             }
         }
+    }
+
+    public static func capabilityReadinessSummaryText(_ radar: CapabilityRadarSnapshot) -> String {
+        let wf = radar.workflowReadiness
+        let wfAvailable = radar.isAvailable && ["observed", "stale", "partial"].contains(wf.status) && wf.totalNodes != nil
+        guard wfAvailable, let totalNodes = wf.totalNodes else {
+            return DashboardL10n.tr("dashboard.work_status.radar_unavailable", "工作流能力雷达暂未采集")
+        }
+        let nodesText = DashboardL10n.format("dashboard.work_status.radar_nodes_total", "标准流程节点 %lld 个", totalNodes)
+        let lampsText = DashboardL10n.format(
+            "dashboard.work_status.radar_lamp_breakdown",
+            "绿灯 %lld · 黄灯 %lld · 橙灯 %lld · 红灯 %lld",
+            wf.greenNodes ?? 0, wf.yellowNodes ?? 0, wf.orangeNodes ?? 0, wf.redNodes ?? 0
+        )
+        let brokenText = (wf.brokenEdgesOpen ?? wf.brokenEdgesTotal).map {
+            DashboardL10n.format("dashboard.work_status.radar_broken_edges", "待打通跨节点衔接 %lld 处", $0)
+        }
+        let topicsText: String? = {
+            guard let covered = wf.topicsCovered, let topicsCount = wf.topicsCount else { return nil }
+            return DashboardL10n.format("dashboard.work_status.radar_topics_coverage", "业务话题覆盖 %lld/%lld", covered, topicsCount)
+        }()
+        let loopsText = wf.loopsTotal.map {
+            DashboardL10n.format("dashboard.work_status.radar_loops_total", "自演进闭环 %lld 条", $0)
+        }
+        return [nodesText, lampsText, brokenText, topicsText, loopsText].compactMap { $0 }.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -1633,6 +1661,127 @@ public struct GoalWorkStreamWorkbenchView: View {
 
 @MainActor
 private extension GoalWorkStreamWorkbenchView {
+    @ViewBuilder
+    private func workflowCapabilityReadinessStrip(_ radar: CapabilityRadarSnapshot) -> some View {
+        let wf = radar.workflowReadiness
+        let wfAvailable = radar.isAvailable && ["observed", "stale", "partial"].contains(wf.status) && wf.totalNodes != nil
+        if wfAvailable, let totalNodes = wf.totalNodes {
+            observedWorkflowCapabilityStrip(radar: radar, wf: wf, totalNodes: totalNodes)
+        } else {
+            unavailableWorkflowCapabilityStrip
+        }
+    }
+
+    private func observedWorkflowCapabilityStrip(
+        radar: CapabilityRadarSnapshot,
+        wf: CapabilityWorkflowReadiness,
+        totalNodes: Int
+    ) -> some View {
+        let brokenOpen = wf.brokenEdgesOpen ?? wf.brokenEdgesTotal
+        let nodesText = DashboardL10n.format("dashboard.work_status.radar_nodes_total", "标准流程节点 %lld 个", totalNodes)
+        let lampsText = DashboardL10n.format(
+            "dashboard.work_status.radar_lamp_breakdown",
+            "绿灯 %lld · 黄灯 %lld · 橙灯 %lld · 红灯 %lld",
+            wf.greenNodes ?? 0, wf.yellowNodes ?? 0, wf.orangeNodes ?? 0, wf.redNodes ?? 0
+        )
+        let brokenText = brokenOpen.map {
+            DashboardL10n.format("dashboard.work_status.radar_broken_edges", "待打通跨节点衔接 %lld 处", $0)
+        }
+        let topicsText: String? = {
+            guard let covered = wf.topicsCovered, let topicsCount = wf.topicsCount else { return nil }
+            return DashboardL10n.format("dashboard.work_status.radar_topics_coverage", "业务话题覆盖 %lld/%lld", covered, topicsCount)
+        }()
+        let loopsText = wf.loopsTotal.map {
+            DashboardL10n.format("dashboard.work_status.radar_loops_total", "自演进闭环 %lld 条", $0)
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Image(systemName: "point.3.filled.connected.trianglepath.dotted")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(theme.primary.primary)
+                    .accessibilityHidden(true)
+                Text(nodesText)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(theme.neutrals.text1)
+                Text(lampsText)
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(theme.neutrals.card, in: Capsule())
+                    .foregroundStyle(theme.text(.body))
+                if let brokenOpen, let brokenText {
+                    Text(brokenText)
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(brokenOpen > 0 ? theme.warning.opacity(0.14) : theme.neutrals.card, in: Capsule())
+                        .foregroundStyle(brokenOpen > 0 ? theme.warningOnSubtle : theme.text(.meta))
+                }
+                Spacer(minLength: 6)
+                if let topicsText {
+                    Text(topicsText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let loopsText {
+                    Text("·").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(loopsText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .frame(minWidth: 760)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(nodesText).font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(theme.neutrals.text1)
+                    Text(lampsText)
+                        .font(.caption2.monospacedDigit())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(theme.neutrals.card, in: Capsule())
+                        .foregroundStyle(theme.text(.body))
+                }
+                HStack(spacing: 8) {
+                    if let brokenOpen, let brokenText {
+                        Text(brokenText)
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(brokenOpen > 0 ? theme.warningOnSubtle : theme.text(.meta))
+                    }
+                    if let topicsText { Text(topicsText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
+                    if let loopsText { Text(loopsText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.neutrals.inner, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityIdentifier("dashboard.goalWorkStreamCapabilityStrip")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.capabilityReadinessSummaryText(radar))
+        .captureDashboardGeometry(id: "work-capability-readiness-strip", role: "capabilityStrip")
+    }
+
+    private var unavailableWorkflowCapabilityStrip: some View {
+        let unavailLabel = DashboardL10n.tr("dashboard.work_status.radar_unavailable", "工作流能力雷达暂未采集")
+        return HStack(spacing: 6) {
+            Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(unavailLabel)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.neutrals.inner, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .accessibilityIdentifier("dashboard.goalWorkStreamCapabilityUnavailable")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(unavailLabel)
+        .captureDashboardGeometry(id: "work-capability-readiness-unavailable", role: "capabilityStrip")
+    }
+
     private func repoFoldedAccordionCard(
         group: WorkStatusRepoDeliveredGroup,
         repoGoals: [WorkStatusGoalRow]

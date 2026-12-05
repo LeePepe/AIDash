@@ -566,9 +566,19 @@ public struct AIDashPreviewSampleData: Equatable {
             SkillSeed("codebase-design", "模块边界梳理与架构决策记录", "工程与构建", 19, "6 天前", 0.89, 3.1, "▲ +3.1%"),
             SkillSeed("issue-brief", "清晰可读的任务单排版与摘要生成", "界面与设计", 14, "7 天前", 0.91, 2.5, "▲ +2.5%"),
             SkillSeed("deep-research", "多信源深度调研与交叉事实核验", "数据与复盘", 9, "9 天前", 0.86, -1.8, "▼ -1.8%"),
-            SkillSeed("personal-m2-assistant", "个人自然语言意图拆解与批量派单", "总控与编排", 6, "11 天前", 0.88, 2.0, "▲ +2.0%"),
-            SkillSeed("howto", "常用个人与工作流程速查指南", "总控与编排", 3, "14 天前", 0.85, 1.2, "▲ +1.2%"),
-            SkillSeed("knowledge-digest", "科普文章与视频核心知识快速提炼", "数据与复盘", 3, "16 天前", 0.88, 0.8, "▲ +0.8%"),
+            SkillSeed("personal-m2-assistant", "个人自然语言意图拆解与批量派单", "总控与编排", 8, "10 天前", 0.88, 2.0, "▲ +2.0%"),
+            SkillSeed("howto", "常用个人与工作流程速查指南", "总控与编排", 7, "11 天前", 0.85, 1.2, "▲ +1.2%"),
+            SkillSeed("knowledge-digest", "科普文章与视频核心知识快速提炼", "数据与复盘", 7, "12 天前", 0.88, 0.8, "▲ +0.8%"),
+            SkillSeed("skill-retro", "Skill 使用数据三阶段自动复盘演进", "数据与复盘", 6, "13 天前", 0.90, 4.6, "▲ +4.6%"),
+            SkillSeed("agent-retro", "多智能体协作轨迹健康度复盘", "数据与复盘", 6, "13 天前", 0.91, 5.2, "▲ +5.2%"),
+            SkillSeed("repo-kit", "跨仓工程规范与门禁模板统一治理", "工程与构建", 5, "14 天前", 0.89, 3.4, "▲ +3.4%"),
+            SkillSeed("apple-qa-explorer", "原生应用非侵入式巡检与问题探测", "工程与构建", 5, "15 天前", 0.87, 2.9, "▲ +2.9%"),
+            SkillSeed("agent-bootstrap", "新终端环境能力挂载与资产目录引导", "总控与编排", 4, "16 天前", 0.92, 1.8, "▲ +1.8%"),
+            SkillSeed("grilling", "方案决策树追问与边界压力测试", "总控与编排", 4, "17 天前", 0.89, 2.2, "▲ +2.2%"),
+            SkillSeed("grill-me", "快速需求澄清与核心假设自检", "总控与编排", 4, "18 天前", 0.88, 1.5, "▲ +1.5%"),
+            SkillSeed("save-tool", "外部工具与灵感仓库零执行安全归档", "界面与设计", 3, "19 天前", 0.90, 2.4, "▲ +2.4%"),
+            SkillSeed("aidash-content", "晨报卡片与上下游契约同步校验", "数据与复盘", 3, "20 天前", 0.91, 3.0, "▲ +3.0%"),
+            SkillSeed("portfolio-advisor", "个人持仓结构诊断与动态再平衡建议", "数据与复盘", 3, "22 天前", 0.86, 1.1, "▲ +1.1%"),
             SkillSeed("story-craft", "项目成果提炼与技术博客生成", "数据与复盘", 0, "30 天未用", 0.84, 0.0, "▼ 闲置"),
             SkillSeed("asset-screener", "基金与宽基资产客观指标筛选", "数据与复盘", 0, "30 天未用", 0.85, 0.0, "▼ 闲置"),
             SkillSeed("nas-smart-home", "家庭 NAS 与米家智能家居运维", "工程与构建", 0, "30 天未用", 0.83, 0.0, "▼ 闲置")
@@ -589,8 +599,8 @@ public struct AIDashPreviewSampleData: Equatable {
             return PreviewSkillMetric(
                 id: item.name, name: item.name, plainSummary: item.summary, category: item.category,
                 lastUsedText: item.lastUsed, deltaText: item.deltaText, calls30d: calls30d, calls7d: calls7d,
-                reworkCount: calls30d == 0 ? 0 : max(1, (24 - idx) / 5),
-                scriptCalls30d: calls30d == 0 ? 0 : calls30d * 2 - idx * 3,
+                reworkCount: calls30d == 0 ? 0 : max(1, (34 - idx) / 6),
+                scriptCalls30d: calls30d == 0 ? 0 : max(1, calls30d * 2 - idx),
                 frequentDocsCount: calls30d > 50 ? 4 : (calls30d > 0 ? 2 : 0),
                 rescueDocsCount: calls30d > 0 ? 2 : 1, zeroReadDocsCount: idx % 4 == 0 ? 1 : 0,
                 firstPassRate: item.rate, week1SuccessRate: max(0.68, item.rate - 0.14),
@@ -615,10 +625,14 @@ public extension SkillInspectorDetail {
     var totalScriptCalls30d: Int { scripts.compactMap(\.calls30d).reduce(0, +) }
     var previewCategoryName: String {
         switch skill {
-        case "team-lead", "m2-dispatcher", "workflow-hub", "linear-board", "personal-m2-assistant", "howto": return "总控与编排"
-        case "my-designer", "design-studio", "issue-brief": return "界面与设计"
-        case "aidash-metrics", "layered-data-warehouse", "retro-loop", "deep-research", "knowledge-digest", "story-craft", "asset-screener", "portfolio-advisor": return "数据与复盘"
-        default: return "工程与构建"
+        case "team-lead", "m2-dispatcher", "workflow-hub", "linear-board", "personal-m2-assistant", "howto", "agent-bootstrap", "grilling", "grill-me":
+            return "总控与编排"
+        case "my-designer", "design-studio", "issue-brief", "save-tool":
+            return "界面与设计"
+        case "aidash-metrics", "layered-data-warehouse", "retro-loop", "deep-research", "knowledge-digest", "skill-retro", "agent-retro", "aidash-content", "portfolio-advisor", "story-craft", "asset-screener":
+            return "数据与复盘"
+        default:
+            return "工程与构建"
         }
     }
 }
