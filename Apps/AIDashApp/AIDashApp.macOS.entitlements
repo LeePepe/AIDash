@@ -36,6 +36,7 @@
 		<string>/.grok/</string>
 		<string>/.deepseek/</string>
 		<string>/.local/bin/</string>
+		<string>/.local/state/workflow-hub/</string>
 		<string>/opt/homebrew/bin/</string>
 		<string>/.config/claude/</string>
 		<string>/.config/magpie/</string>

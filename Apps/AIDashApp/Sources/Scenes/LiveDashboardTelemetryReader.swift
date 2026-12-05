@@ -1868,6 +1868,1046 @@ public struct WorkStatusGoalRow: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct CapabilityCanonicalGlobalLayer: Codable, Sendable, Equatable {
+    public let status: String
+    public let count: Int?
+    public let syncedCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case collectionStatus = "collection_status"
+        case count
+        case syncedCount = "synced_count"
+        case skills
+    }
+
+    private struct RawSkillSync: Decodable {
+        let cliMirrorSynced: Bool?
+        enum CodingKeys: String, CodingKey {
+            case cliMirrorSynced = "cli_mirror_synced"
+        }
+    }
+
+    public init(status: String = "unavailable", count: Int? = nil, syncedCount: Int? = nil) {
+        self.status = status
+        let available = ["observed", "stale", "partial"].contains(status)
+        self.count = available ? count.flatMap { $0 >= 0 ? $0 : nil } : nil
+        self.syncedCount = available ? syncedCount.flatMap { $0 >= 0 ? $0 : nil } : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedStatus = (try? container.decodeIfPresent(String.self, forKey: .status))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .collectionStatus))
+            ?? "unavailable"
+        let available = ["observed", "stale", "partial"].contains(resolvedStatus)
+        let decodedCount = available ? (try? container.decodeIfPresent(Int.self, forKey: .count)).flatMap({ $0 >= 0 ? $0 : nil }) : nil
+        var decodedSynced = available ? (try? container.decodeIfPresent(Int.self, forKey: .syncedCount)).flatMap({ $0 >= 0 ? $0 : nil }) : nil
+        if decodedSynced == nil, available, let decodedCount,
+           let rawSkills = try? container.decodeIfPresent([RawSkillSync].self, forKey: .skills),
+           rawSkills.count == decodedCount,
+           rawSkills.allSatisfy({ $0.cliMirrorSynced != nil }) {
+            decodedSynced = rawSkills.filter { $0.cliMirrorSynced == true }.count
+        }
+        self.init(status: resolvedStatus, count: decodedCount, syncedCount: decodedSynced)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(count, forKey: .count)
+        try container.encodeIfPresent(syncedCount, forKey: .syncedCount)
+    }
+}
+
+public struct CapabilityRepoLocalLayer: Codable, Sendable, Equatable {
+    public let status: String
+    public let count: Int?
+    public let scannedRepoCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case collectionStatus = "collection_status"
+        case count
+        case scannedRepoCount = "scanned_repo_count"
+    }
+
+    public init(status: String = "unavailable", count: Int? = nil, scannedRepoCount: Int? = nil) {
+        self.status = status
+        let available = ["observed", "stale", "partial"].contains(status)
+        self.count = available ? count.flatMap { $0 >= 0 ? $0 : nil } : nil
+        self.scannedRepoCount = available ? scannedRepoCount.flatMap { $0 >= 0 ? $0 : nil } : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedStatus = (try? container.decodeIfPresent(String.self, forKey: .status))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .collectionStatus))
+            ?? "unavailable"
+        let rawCount = try? container.decodeIfPresent(Int.self, forKey: .count)
+        let rawRepos = try? container.decodeIfPresent(Int.self, forKey: .scannedRepoCount)
+        self.init(status: resolvedStatus, count: rawCount, scannedRepoCount: rawRepos)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(count, forKey: .count)
+        try container.encodeIfPresent(scannedRepoCount, forKey: .scannedRepoCount)
+    }
+}
+
+public struct CapabilityWorkJobLayer: Codable, Sendable, Equatable {
+    public let status: String
+    public let count: Int?
+    public let reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case collectionStatus = "collection_status"
+        case count
+        case reason
+    }
+
+    public init(status: String = "unavailable", count: Int? = nil, reason: String? = nil) {
+        self.status = status
+        let available = ["observed", "stale", "partial"].contains(status)
+        self.count = available ? count.flatMap { $0 >= 0 ? $0 : nil } : nil
+        self.reason = CapabilityRadarTextScrubber.scrubPaths(reason)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedStatus = (try? container.decodeIfPresent(String.self, forKey: .status))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .collectionStatus))
+            ?? "unavailable"
+        let rawCount = try? container.decodeIfPresent(Int.self, forKey: .count)
+        let rawReason = try? container.decodeIfPresent(String.self, forKey: .reason)
+        self.init(status: resolvedStatus, count: rawCount, reason: rawReason)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(count, forKey: .count)
+        try container.encodeIfPresent(reason, forKey: .reason)
+    }
+}
+
+public struct CapabilityHostManagedLayer: Codable, Sendable, Equatable {
+    public let status: String
+    public let count: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case collectionStatus = "collection_status"
+        case count
+    }
+
+    public init(status: String = "unavailable", count: Int? = nil) {
+        self.status = status
+        let available = ["observed", "stale", "partial"].contains(status)
+        self.count = available ? count.flatMap { $0 >= 0 ? $0 : nil } : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedStatus = (try? container.decodeIfPresent(String.self, forKey: .status))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .collectionStatus))
+            ?? "unavailable"
+        let rawCount = try? container.decodeIfPresent(Int.self, forKey: .count)
+        self.init(status: resolvedStatus, count: rawCount)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(count, forKey: .count)
+    }
+}
+
+public struct CapabilityLinkedToolsLayer: Codable, Sendable, Equatable {
+    public let status: String
+    public let repoCount: Int?
+    public let noteCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case collectionStatus = "collection_status"
+        case repoCount = "repo_count"
+        case noteCount = "note_count"
+    }
+
+    public init(status: String = "unavailable", repoCount: Int? = nil, noteCount: Int? = nil) {
+        self.status = status
+        let available = ["observed", "stale", "partial"].contains(status)
+        self.repoCount = available ? repoCount.flatMap { $0 >= 0 ? $0 : nil } : nil
+        self.noteCount = available ? noteCount.flatMap { $0 >= 0 ? $0 : nil } : nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedStatus = (try? container.decodeIfPresent(String.self, forKey: .status))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .collectionStatus))
+            ?? "unavailable"
+        let rawRepos = try? container.decodeIfPresent(Int.self, forKey: .repoCount)
+        let rawNotes = try? container.decodeIfPresent(Int.self, forKey: .noteCount)
+        self.init(status: resolvedStatus, repoCount: rawRepos, noteCount: rawNotes)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(repoCount, forKey: .repoCount)
+        try container.encodeIfPresent(noteCount, forKey: .noteCount)
+    }
+}
+
+public struct CapabilityInventoryLayers: Codable, Sendable, Equatable {
+    public let canonicalGlobal: CapabilityCanonicalGlobalLayer
+    public let repoLocal: CapabilityRepoLocalLayer
+    public let workJob: CapabilityWorkJobLayer
+    public let hostManaged: CapabilityHostManagedLayer
+    public let linkedCollectedTools: CapabilityLinkedToolsLayer
+
+    enum CodingKeys: String, CodingKey {
+        case canonicalGlobal = "canonical_global"
+        case repoLocal = "repo_local"
+        case workJob = "work_job"
+        case hostManaged = "host_managed"
+        case linkedCollectedTools = "linked_collected_tools"
+        case rawCanonical = "layer1_canonical_skills"
+        case rawRepoLocal = "layer2_repo_local_skills"
+        case rawWorkJob = "layer3_work_job_skills"
+        case rawHostManaged = "layer4_host_managed_skills"
+    }
+
+    public init(
+        canonicalGlobal: CapabilityCanonicalGlobalLayer = CapabilityCanonicalGlobalLayer(),
+        repoLocal: CapabilityRepoLocalLayer = CapabilityRepoLocalLayer(),
+        workJob: CapabilityWorkJobLayer = CapabilityWorkJobLayer(),
+        hostManaged: CapabilityHostManagedLayer = CapabilityHostManagedLayer(),
+        linkedCollectedTools: CapabilityLinkedToolsLayer = CapabilityLinkedToolsLayer()
+    ) {
+        self.canonicalGlobal = canonicalGlobal
+        self.repoLocal = repoLocal
+        self.workJob = workJob
+        self.hostManaged = hostManaged
+        self.linkedCollectedTools = linkedCollectedTools
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.canonicalGlobal = (try? container.decodeIfPresent(CapabilityCanonicalGlobalLayer.self, forKey: .canonicalGlobal))
+            ?? (try? container.decodeIfPresent(CapabilityCanonicalGlobalLayer.self, forKey: .rawCanonical))
+            ?? CapabilityCanonicalGlobalLayer()
+        self.repoLocal = (try? container.decodeIfPresent(CapabilityRepoLocalLayer.self, forKey: .repoLocal))
+            ?? (try? container.decodeIfPresent(CapabilityRepoLocalLayer.self, forKey: .rawRepoLocal))
+            ?? CapabilityRepoLocalLayer()
+        self.workJob = (try? container.decodeIfPresent(CapabilityWorkJobLayer.self, forKey: .workJob))
+            ?? (try? container.decodeIfPresent(CapabilityWorkJobLayer.self, forKey: .rawWorkJob))
+            ?? CapabilityWorkJobLayer()
+        self.hostManaged = (try? container.decodeIfPresent(CapabilityHostManagedLayer.self, forKey: .hostManaged))
+            ?? (try? container.decodeIfPresent(CapabilityHostManagedLayer.self, forKey: .rawHostManaged))
+            ?? CapabilityHostManagedLayer()
+        self.linkedCollectedTools = (try? container.decodeIfPresent(CapabilityLinkedToolsLayer.self, forKey: .linkedCollectedTools))
+            ?? CapabilityLinkedToolsLayer()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(canonicalGlobal, forKey: .canonicalGlobal)
+        try container.encode(repoLocal, forKey: .repoLocal)
+        try container.encode(workJob, forKey: .workJob)
+        try container.encode(hostManaged, forKey: .hostManaged)
+        try container.encode(linkedCollectedTools, forKey: .linkedCollectedTools)
+    }
+}
+
+public struct CapabilityBrokenEdge: Codable, Sendable, Equatable, Identifiable {
+    public let edgeID: String
+    public let edgeSpec: String
+    public let ownedPaths: String
+    public let acceptanceGate: String
+    public let probeStatus: String
+
+    public var id: String { edgeID.isEmpty ? edgeSpec : edgeID }
+
+    enum CodingKeys: String, CodingKey {
+        case edgeID = "edge_id"
+        case edgeSpec = "edge_spec"
+        case ownedPaths = "owned_paths"
+        case acceptanceGate = "acceptance_gate"
+        case probeStatus = "probe_status"
+    }
+
+    public init(
+        edgeID: String = "",
+        edgeSpec: String = "",
+        ownedPaths: String = "",
+        acceptanceGate: String = "",
+        probeStatus: String = "open"
+    ) {
+        self.edgeID = CapabilityRadarTextScrubber.scrubDisplayText(edgeID)
+        self.edgeSpec = CapabilityRadarTextScrubber.scrubDisplayText(edgeSpec)
+        self.ownedPaths = CapabilityRadarTextScrubber.scrubDisplayText(ownedPaths)
+        self.acceptanceGate = CapabilityRadarTextScrubber.scrubDisplayText(acceptanceGate)
+        self.probeStatus = CapabilityRadarTextScrubber.scrubDisplayText(probeStatus)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            edgeID: (try? container.decodeIfPresent(String.self, forKey: .edgeID)) ?? "",
+            edgeSpec: (try? container.decodeIfPresent(String.self, forKey: .edgeSpec)) ?? "",
+            ownedPaths: (try? container.decodeIfPresent(String.self, forKey: .ownedPaths)) ?? "",
+            acceptanceGate: (try? container.decodeIfPresent(String.self, forKey: .acceptanceGate)) ?? "",
+            probeStatus: (try? container.decodeIfPresent(String.self, forKey: .probeStatus)) ?? "open"
+        )
+    }
+}
+
+public struct CapabilityWorkflowReadiness: Codable, Sendable, Equatable {
+    public let status: String
+    public let totalNodes: Int?
+    public let greenNodes: Int?
+    public let yellowNodes: Int?
+    public let orangeNodes: Int?
+    public let redNodes: Int?
+    public let closedLoopNodes: Int?
+    public let partialNodes: Int?
+    public let unmappedStubNodes: Int?
+    public let brokenEdgesTotal: Int?
+    public let brokenEdgesOpen: Int?
+    public let brokenEdges: [CapabilityBrokenEdge]
+    public let subWorkflowsTotal: Int?
+    public let loopsTotal: Int?
+    public let loopsBacklog: Int?
+    public let topicsCount: Int?
+    public let topicsCovered: Int?
+    public let topicsWorkflowOnly: Int?
+    public let topicsGap: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case totalNodes = "total_nodes"
+        case byLamp = "by_lamp"
+        case byReadiness = "by_readiness"
+        case brokenEdgesTotal = "broken_edges_total"
+        case brokenEdgesOpen = "broken_edges_open"
+        case brokenEdges = "broken_edges"
+        case subWorkflowsTotal = "sub_workflows_total"
+        case loopsTotal = "loops_total"
+        case loopsBacklog = "loops_backlog"
+        case topicsCount = "topics_count"
+        case topicsByCoverage = "topics_by_coverage"
+    }
+
+    private struct LampCounts: Codable {
+        let green: Int?
+        let yellow: Int?
+        let orange: Int?
+        let red: Int?
+    }
+
+    private struct ReadinessCounts: Codable {
+        let closedLoop: Int?
+        let partial: Int?
+        let unmappedStub: Int?
+        enum CodingKeys: String, CodingKey {
+            case closedLoop = "closed_loop"
+            case partial
+            case unmappedStub = "unmapped_stub"
+        }
+    }
+
+    private struct TopicCoverageCounts: Codable {
+        let covered: Int?
+        let workflowOnly: Int?
+        let gap: Int?
+        enum CodingKeys: String, CodingKey {
+            case covered
+            case workflowOnly = "workflow_only"
+            case gap
+        }
+    }
+
+    public init(
+        status: String = "unavailable",
+        totalNodes: Int? = nil,
+        greenNodes: Int? = nil,
+        yellowNodes: Int? = nil,
+        orangeNodes: Int? = nil,
+        redNodes: Int? = nil,
+        closedLoopNodes: Int? = nil,
+        partialNodes: Int? = nil,
+        unmappedStubNodes: Int? = nil,
+        brokenEdgesTotal: Int? = nil,
+        brokenEdgesOpen: Int? = nil,
+        brokenEdges: [CapabilityBrokenEdge] = [],
+        subWorkflowsTotal: Int? = nil,
+        loopsTotal: Int? = nil,
+        loopsBacklog: Int? = nil,
+        topicsCount: Int? = nil,
+        topicsCovered: Int? = nil,
+        topicsWorkflowOnly: Int? = nil,
+        topicsGap: Int? = nil
+    ) {
+        self.status = status
+        let available = ["observed", "stale", "partial"].contains(status)
+        func nonNeg(_ v: Int?) -> Int? { available ? v.flatMap({ $0 >= 0 ? $0 : nil }) : nil }
+        self.totalNodes = nonNeg(totalNodes)
+        self.greenNodes = nonNeg(greenNodes)
+        self.yellowNodes = nonNeg(yellowNodes)
+        self.orangeNodes = nonNeg(orangeNodes)
+        self.redNodes = nonNeg(redNodes)
+        self.closedLoopNodes = nonNeg(closedLoopNodes)
+        self.partialNodes = nonNeg(partialNodes)
+        self.unmappedStubNodes = nonNeg(unmappedStubNodes)
+        self.brokenEdgesTotal = nonNeg(brokenEdgesTotal)
+        self.brokenEdgesOpen = nonNeg(brokenEdgesOpen)
+        self.brokenEdges = available ? brokenEdges : []
+        self.subWorkflowsTotal = nonNeg(subWorkflowsTotal)
+        self.loopsTotal = nonNeg(loopsTotal)
+        self.loopsBacklog = nonNeg(loopsBacklog)
+        self.topicsCount = topicsCount.flatMap { $0 >= 0 ? $0 : nil }
+        self.topicsCovered = topicsCovered.flatMap { $0 >= 0 ? $0 : nil }
+        self.topicsWorkflowOnly = topicsWorkflowOnly.flatMap { $0 >= 0 ? $0 : nil }
+        self.topicsGap = topicsGap.flatMap { $0 >= 0 ? $0 : nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedStatus = (try? container.decodeIfPresent(String.self, forKey: .status)) ?? "unavailable"
+        let lamp = try? container.decodeIfPresent(LampCounts.self, forKey: .byLamp)
+        let readiness = try? container.decodeIfPresent(ReadinessCounts.self, forKey: .byReadiness)
+        let topicCov = try? container.decodeIfPresent(TopicCoverageCounts.self, forKey: .topicsByCoverage)
+        self.init(
+            status: resolvedStatus,
+            totalNodes: try? container.decodeIfPresent(Int.self, forKey: .totalNodes),
+            greenNodes: lamp?.green,
+            yellowNodes: lamp?.yellow,
+            orangeNodes: lamp?.orange,
+            redNodes: lamp?.red,
+            closedLoopNodes: readiness?.closedLoop,
+            partialNodes: readiness?.partial,
+            unmappedStubNodes: readiness?.unmappedStub,
+            brokenEdgesTotal: try? container.decodeIfPresent(Int.self, forKey: .brokenEdgesTotal),
+            brokenEdgesOpen: try? container.decodeIfPresent(Int.self, forKey: .brokenEdgesOpen),
+            brokenEdges: (try? container.decodeIfPresent([CapabilityBrokenEdge].self, forKey: .brokenEdges)) ?? [],
+            subWorkflowsTotal: try? container.decodeIfPresent(Int.self, forKey: .subWorkflowsTotal),
+            loopsTotal: try? container.decodeIfPresent(Int.self, forKey: .loopsTotal),
+            loopsBacklog: try? container.decodeIfPresent(Int.self, forKey: .loopsBacklog),
+            topicsCount: try? container.decodeIfPresent(Int.self, forKey: .topicsCount),
+            topicsCovered: topicCov?.covered,
+            topicsWorkflowOnly: topicCov?.workflowOnly,
+            topicsGap: topicCov?.gap
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(totalNodes, forKey: .totalNodes)
+        try container.encode(
+            LampCounts(green: greenNodes, yellow: yellowNodes, orange: orangeNodes, red: redNodes),
+            forKey: .byLamp
+        )
+        try container.encode(
+            ReadinessCounts(closedLoop: closedLoopNodes, partial: partialNodes, unmappedStub: unmappedStubNodes),
+            forKey: .byReadiness
+        )
+        try container.encodeIfPresent(brokenEdgesTotal, forKey: .brokenEdgesTotal)
+        try container.encodeIfPresent(brokenEdgesOpen, forKey: .brokenEdgesOpen)
+        try container.encode(brokenEdges, forKey: .brokenEdges)
+        try container.encodeIfPresent(subWorkflowsTotal, forKey: .subWorkflowsTotal)
+        try container.encodeIfPresent(loopsTotal, forKey: .loopsTotal)
+        try container.encodeIfPresent(loopsBacklog, forKey: .loopsBacklog)
+        try container.encodeIfPresent(topicsCount, forKey: .topicsCount)
+        try container.encode(
+            TopicCoverageCounts(covered: topicsCovered, workflowOnly: topicsWorkflowOnly, gap: topicsGap),
+            forKey: .topicsByCoverage
+        )
+    }
+}
+
+public struct CapabilityBareChatHotspot: Codable, Sendable, Equatable, Identifiable {
+    public let bucketID: String?
+    public let bucketKind: String?
+    public let mappedTopicID: String?
+    public let sessionCount: Int?
+    public let turnCount: Int?
+    public let totalTokens: UInt64?
+    public let boundSkillsCount: Int?
+    public let hitsWeakNode: Bool?
+    public let orthogonalCandidateSignal: Bool?
+
+    public var id: String { bucketID ?? mappedTopicID ?? UUID().uuidString }
+
+    enum CodingKeys: String, CodingKey {
+        case bucketID = "bucket_id"
+        case bucketKind = "bucket_kind"
+        case mappedTopicID = "mapped_topic_id"
+        case sessionCount = "session_count"
+        case turnCount = "turn_count"
+        case totalTokens = "total_tokens"
+        case boundSkillsCount = "bound_skills_count"
+        case hitsWeakNode = "hits_weak_node"
+        case orthogonalCandidateSignal = "orthogonal_candidate_signal"
+    }
+
+    public init(
+        bucketID: String? = nil,
+        bucketKind: String? = nil,
+        mappedTopicID: String? = nil,
+        sessionCount: Int? = nil,
+        turnCount: Int? = nil,
+        totalTokens: UInt64? = nil,
+        boundSkillsCount: Int? = nil,
+        hitsWeakNode: Bool? = nil,
+        orthogonalCandidateSignal: Bool? = nil
+    ) {
+        self.bucketID = CapabilityRadarTextScrubber.scrubPaths(bucketID)
+        self.bucketKind = CapabilityRadarTextScrubber.scrubPaths(bucketKind)
+        self.mappedTopicID = CapabilityRadarTextScrubber.scrubPaths(mappedTopicID)
+        self.sessionCount = sessionCount.flatMap { $0 >= 0 ? $0 : nil }
+        self.turnCount = turnCount.flatMap { $0 >= 0 ? $0 : nil }
+        self.totalTokens = totalTokens
+        self.boundSkillsCount = boundSkillsCount.flatMap { $0 >= 0 ? $0 : nil }
+        self.hitsWeakNode = hitsWeakNode
+        self.orthogonalCandidateSignal = orthogonalCandidateSignal
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedUInt = try? container.decodeIfPresent(UInt64.self, forKey: .totalTokens)
+        let decodedInt = try? container.decodeIfPresent(Int64.self, forKey: .totalTokens)
+        let fallbackUInt: UInt64? = if let decodedInt, decodedInt >= 0 { UInt64(decodedInt) } else { nil }
+        let rawTok = decodedUInt ?? fallbackUInt
+        self.init(
+            bucketID: try? container.decodeIfPresent(String.self, forKey: .bucketID),
+            bucketKind: try? container.decodeIfPresent(String.self, forKey: .bucketKind),
+            mappedTopicID: try? container.decodeIfPresent(String.self, forKey: .mappedTopicID),
+            sessionCount: try? container.decodeIfPresent(Int.self, forKey: .sessionCount),
+            turnCount: try? container.decodeIfPresent(Int.self, forKey: .turnCount),
+            totalTokens: rawTok,
+            boundSkillsCount: try? container.decodeIfPresent(Int.self, forKey: .boundSkillsCount),
+            hitsWeakNode: try? container.decodeIfPresent(Bool.self, forKey: .hitsWeakNode),
+            orthogonalCandidateSignal: try? container.decodeIfPresent(Bool.self, forKey: .orthogonalCandidateSignal)
+        )
+    }
+}
+
+public struct CapabilityBareChatSummary: Codable, Sendable, Equatable {
+    public static let defaultIsolationNote = "未支持技能归因的采集源已单独隔离，不计入无技能裸聊统计"
+
+    public let status: String
+    public let windowDays: Int
+    public let windowStart: String?
+    public let windowEnd: String?
+    public let measuredSessions: Int?
+    public let confirmedBareSessions: Int?
+    public let confirmedBareTurns: Int?
+    public let confirmedBareTokens: UInt64?
+    public let multicaBoilerplateFiltered: Int?
+    public let unattributedTurns: Int?
+    public let unattributedSessions: Int?
+    public let unattributedRequests: Int?
+    public let isolationNote: String
+    public let hotspots: [CapabilityBareChatHotspot]
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case collectionStatus = "collection_status"
+        case windowDays = "window_days"
+        case windowStart = "window_start"
+        case windowEnd = "window_end"
+        case measuredSessions = "measured_sessions"
+        case confirmedBareSessions = "confirmed_bare_sessions"
+        case confirmedBareTurns = "confirmed_bare_turns"
+        case confirmedBareTokens = "confirmed_bare_tokens"
+        case multicaBoilerplateFiltered = "multica_boilerplate_filtered"
+        case unattributedTurns = "unattributed_turns"
+        case unattributedSessions = "unattributed_sessions"
+        case unattributedRequests = "unattributed_requests"
+        case unattributedTelemetry = "unattributed_telemetry"
+        case isolationNote = "isolation_note"
+        case hotspots
+    }
+
+    private struct RawConfirmedBareSessions: Decodable {
+        let sessionCount: Int?
+        let turnCount: Int?
+        let totalTokens: UInt64?
+        let measuredSessionsInWindow: Int?
+        let multicaBoilerplateFiltered: Int?
+        enum CodingKeys: String, CodingKey {
+            case sessionCount = "session_count"
+            case turnCount = "turn_count"
+            case totalTokens = "total_tokens"
+            case measuredSessionsInWindow = "measured_sessions_in_window"
+            case multicaBoilerplateFiltered = "multica_boilerplate_filtered"
+        }
+    }
+
+    private struct RawUnattributedTelemetry: Decodable {
+        let unattributedTurnCount: Int?
+        let unattributedSessionCount: Int?
+        let unattributedRequestCount: Int?
+        enum CodingKeys: String, CodingKey {
+            case unattributedTurnCount = "unattributed_turn_count"
+            case unattributedSessionCount = "unattributed_session_count"
+            case unattributedRequestCount = "unattributed_request_count"
+        }
+    }
+
+    public init(
+        status: String = "unavailable",
+        windowDays: Int = 30,
+        windowStart: String? = nil,
+        windowEnd: String? = nil,
+        measuredSessions: Int? = nil,
+        confirmedBareSessions: Int? = nil,
+        confirmedBareTurns: Int? = nil,
+        confirmedBareTokens: UInt64? = nil,
+        multicaBoilerplateFiltered: Int? = nil,
+        unattributedTurns: Int? = nil,
+        unattributedSessions: Int? = nil,
+        unattributedRequests: Int? = nil,
+        isolationNote: String = CapabilityBareChatSummary.defaultIsolationNote,
+        hotspots: [CapabilityBareChatHotspot] = []
+    ) {
+        self.status = status
+        self.windowDays = max(1, windowDays)
+        let available = ["observed", "stale", "partial"].contains(status)
+        func nonNeg(_ v: Int?) -> Int? { available ? v.flatMap({ $0 >= 0 ? $0 : nil }) : nil }
+        self.windowStart = available ? CapabilityRadarTextScrubber.scrubPaths(windowStart) : nil
+        self.windowEnd = available ? CapabilityRadarTextScrubber.scrubPaths(windowEnd) : nil
+        self.measuredSessions = nonNeg(measuredSessions)
+        self.confirmedBareSessions = nonNeg(confirmedBareSessions)
+        self.confirmedBareTurns = nonNeg(confirmedBareTurns)
+        self.confirmedBareTokens = available ? confirmedBareTokens : nil
+        self.multicaBoilerplateFiltered = nonNeg(multicaBoilerplateFiltered)
+        self.unattributedTurns = nonNeg(unattributedTurns)
+        self.unattributedSessions = nonNeg(unattributedSessions)
+        self.unattributedRequests = nonNeg(unattributedRequests)
+        let cleanNote = CapabilityRadarTextScrubber.scrubDisplayText(isolationNote)
+        self.isolationNote = cleanNote.isEmpty ? Self.defaultIsolationNote : cleanNote
+        self.hotspots = available ? hotspots : []
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedStatus = (try? container.decodeIfPresent(String.self, forKey: .status))
+            ?? (try? container.decodeIfPresent(String.self, forKey: .collectionStatus))
+            ?? "unavailable"
+        let rawConfirmedObj = try? container.decodeIfPresent(RawConfirmedBareSessions.self, forKey: .confirmedBareSessions)
+        let rawConfirmedInt = try? container.decodeIfPresent(Int.self, forKey: .confirmedBareSessions)
+        let rawUnattr = try? container.decodeIfPresent(RawUnattributedTelemetry.self, forKey: .unattributedTelemetry)
+        let decodedUInt = try? container.decodeIfPresent(UInt64.self, forKey: .confirmedBareTokens)
+        let decodedInt = try? container.decodeIfPresent(Int64.self, forKey: .confirmedBareTokens)
+        let fallbackUInt: UInt64? = if let decodedInt, decodedInt >= 0 { UInt64(decodedInt) } else { nil }
+        let rawTok = decodedUInt ?? fallbackUInt ?? rawConfirmedObj?.totalTokens
+        let mSessions = (try? container.decodeIfPresent(Int.self, forKey: .measuredSessions))
+            ?? rawConfirmedObj?.measuredSessionsInWindow
+        let bTurns = (try? container.decodeIfPresent(Int.self, forKey: .confirmedBareTurns))
+            ?? rawConfirmedObj?.turnCount
+        let mFiltered = (try? container.decodeIfPresent(Int.self, forKey: .multicaBoilerplateFiltered))
+            ?? rawConfirmedObj?.multicaBoilerplateFiltered
+        let uTurns = (try? container.decodeIfPresent(Int.self, forKey: .unattributedTurns))
+            ?? rawUnattr?.unattributedTurnCount
+        let uSessions = (try? container.decodeIfPresent(Int.self, forKey: .unattributedSessions))
+            ?? rawUnattr?.unattributedSessionCount
+        let uRequests = (try? container.decodeIfPresent(Int.self, forKey: .unattributedRequests))
+            ?? rawUnattr?.unattributedRequestCount
+        let isoNote = (try? container.decodeIfPresent(String.self, forKey: .isolationNote))
+            ?? Self.defaultIsolationNote
+        let spots = (try? container.decodeIfPresent([CapabilityBareChatHotspot].self, forKey: .hotspots)) ?? []
+        self.init(
+            status: resolvedStatus,
+            windowDays: (try? container.decodeIfPresent(Int.self, forKey: .windowDays)) ?? 30,
+            windowStart: try? container.decodeIfPresent(String.self, forKey: .windowStart),
+            windowEnd: try? container.decodeIfPresent(String.self, forKey: .windowEnd),
+            measuredSessions: mSessions,
+            confirmedBareSessions: rawConfirmedInt ?? rawConfirmedObj?.sessionCount,
+            confirmedBareTurns: bTurns,
+            confirmedBareTokens: rawTok,
+            multicaBoilerplateFiltered: mFiltered,
+            unattributedTurns: uTurns,
+            unattributedSessions: uSessions,
+            unattributedRequests: uRequests,
+            isolationNote: isoNote,
+            hotspots: spots
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status, forKey: .status)
+        try container.encode(windowDays, forKey: .windowDays)
+        try container.encodeIfPresent(windowStart, forKey: .windowStart)
+        try container.encodeIfPresent(windowEnd, forKey: .windowEnd)
+        try container.encodeIfPresent(measuredSessions, forKey: .measuredSessions)
+        try container.encodeIfPresent(confirmedBareSessions, forKey: .confirmedBareSessions)
+        try container.encodeIfPresent(confirmedBareTurns, forKey: .confirmedBareTurns)
+        try container.encodeIfPresent(confirmedBareTokens, forKey: .confirmedBareTokens)
+        try container.encodeIfPresent(multicaBoilerplateFiltered, forKey: .multicaBoilerplateFiltered)
+        try container.encodeIfPresent(unattributedTurns, forKey: .unattributedTurns)
+        try container.encodeIfPresent(unattributedSessions, forKey: .unattributedSessions)
+        try container.encodeIfPresent(unattributedRequests, forKey: .unattributedRequests)
+        try container.encode(isolationNote, forKey: .isolationNote)
+        try container.encode(hotspots, forKey: .hotspots)
+    }
+}
+
+public enum CapabilityRadarTextScrubber {
+    private static let personalPathPattern = #"/(?:Users|home)/[^/\s"'<>]+"#
+    private static let forbiddenCodePattern = #"\b(?:S(?:1[0-2]|[1-9])|M[1-5]|E[1-9][a-z]?|L[0-3]|R[1-4](?:_[A-Za-z0-9_]+)?|H[1-5](?:_[A-Za-z0-9_]+)?|HZN[1-5](?:_[A-Za-z0-9_]+)?)(?!-[A-Za-z0-9])\b"#
+
+    public static func scrubPaths(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        guard let regex = try? NSRegularExpression(pattern: personalPathPattern) else { return raw }
+        let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        return regex.stringByReplacingMatches(in: raw, range: range, withTemplate: "~")
+    }
+
+    public static func scrubDisplayText(_ raw: String?) -> String {
+        guard let pathCleaned = scrubPaths(raw) else { return "" }
+        guard let regex = try? NSRegularExpression(pattern: forbiddenCodePattern) else { return pathCleaned }
+        let ns = pathCleaned as NSString
+        let matches = regex.matches(in: pathCleaned, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return pathCleaned }
+        let labels: [String: String] = [
+            "S": "技能阶段",
+            "M": "编排层级",
+            "E": "节点",
+            "L": "层级",
+            "R": "审查规则",
+            "H": "改进规则",
+            "HZN": "长程规则",
+        ]
+        var result = pathCleaned
+        for match in matches.reversed() {
+            guard let range = Range(match.range, in: result) else { continue }
+            let token = String(result[range])
+            let prefix = String(token.prefix { $0.isLetter && $0.isUppercase })
+            let suffix = String(token.dropFirst(prefix.count))
+            let replacement = "\(labels[prefix] ?? "阶段") \(suffix)"
+            result.replaceSubrange(range, with: replacement)
+        }
+        return result
+    }
+}
+
+private struct CapabilityRawCoverageSection: Decodable {
+    let status: String?
+    let reason: String?
+}
+
+private struct CapabilityRawGraphLamp: Decodable {
+    let green: Int?
+    let yellow: Int?
+    let orange: Int?
+    let red: Int?
+}
+
+private struct CapabilityRawGraphReadiness: Decodable {
+    let closedLoop: Int?
+    let partial: Int?
+    let unmappedStub: Int?
+    enum CodingKeys: String, CodingKey {
+        case closedLoop = "closed_loop"
+        case partial
+        case unmappedStub = "unmapped_stub"
+    }
+}
+
+private struct CapabilityRawGraphSummaryCounts: Decodable {
+    let totalNodes: Int?
+    let byLamp: CapabilityRawGraphLamp?
+    let byInternalReadiness: CapabilityRawGraphReadiness?
+    let brokenEdgesTotal: Int?
+    let brokenEdgesOpen: Int?
+    let subWorkflowsTotal: Int?
+    let selfEvolutionLoopsTotal: Int?
+    let selfEvolutionLoopsBacklog: Int?
+    enum CodingKeys: String, CodingKey {
+        case totalNodes = "total_nodes"
+        case byLamp = "by_lamp"
+        case byInternalReadiness = "by_internal_readiness"
+        case brokenEdgesTotal = "broken_edges_total"
+        case brokenEdgesOpen = "broken_edges_open"
+        case subWorkflowsTotal = "sub_workflows_total"
+        case selfEvolutionLoopsTotal = "self_evolution_loops_total"
+        case selfEvolutionLoopsBacklog = "self_evolution_loops_backlog"
+    }
+}
+
+private struct CapabilityRawGraphSection: Decodable {
+    let summaryCounts: CapabilityRawGraphSummaryCounts?
+    let brokenEdges: [CapabilityBrokenEdge]?
+    enum CodingKeys: String, CodingKey {
+        case summaryCounts = "summary_counts"
+        case brokenEdges = "broken_edges"
+    }
+}
+
+private struct CapabilityRawTopicCoverageCounts: Decodable {
+    let covered: Int?
+    let workflowOnly: Int?
+    let gap: Int?
+    enum CodingKeys: String, CodingKey {
+        case covered
+        case workflowOnly = "workflow_only"
+        case gap
+    }
+}
+
+private struct CapabilityRawTopicJoinMatrix: Decodable {
+    let topicCount: Int?
+    let summaryByCoverage: CapabilityRawTopicCoverageCounts?
+    enum CodingKeys: String, CodingKey {
+        case topicCount = "topic_count"
+        case summaryByCoverage = "summary_by_coverage"
+    }
+}
+
+public struct CapabilityRadarSnapshot: Codable, Sendable, Equatable {
+    public static let expectedSchemaVersion = "capability-radar/v1"
+
+    public let schemaVersion: String
+    public let status: String
+    public let generatedAt: String?
+    public let asOf: String?
+    public let reason: String?
+    public let inventoryLayers: CapabilityInventoryLayers
+    public let workflowReadiness: CapabilityWorkflowReadiness
+    public let bareChat30d: CapabilityBareChatSummary
+
+    public var isAvailable: Bool {
+        status == "observed" || status == "stale"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case status
+        case generatedAt = "generated_at"
+        case asOf = "as_of"
+        case reason
+        case inventoryLayers = "inventory_layers"
+        case workflowReadiness = "workflow_readiness"
+        case bareChat30d = "bare_chat_30d"
+        case coverageAndFreshness = "coverage_and_freshness"
+        case inventory
+        case nodesAndEdges = "nodes_and_edges"
+        case topicJoinMatrix = "topic_join_matrix"
+        case bareChatGaps = "bare_chat_gaps"
+    }
+
+    public init(
+        schemaVersion: String = CapabilityRadarSnapshot.expectedSchemaVersion,
+        status: String = "unavailable",
+        generatedAt: String? = nil,
+        asOf: String? = nil,
+        reason: String? = nil,
+        inventoryLayers: CapabilityInventoryLayers = CapabilityInventoryLayers(),
+        workflowReadiness: CapabilityWorkflowReadiness = CapabilityWorkflowReadiness(),
+        bareChat30d: CapabilityBareChatSummary = CapabilityBareChatSummary()
+    ) {
+        self.schemaVersion = schemaVersion
+        self.status = status
+        self.generatedAt = CapabilityRadarTextScrubber.scrubPaths(generatedAt)
+        self.asOf = CapabilityRadarTextScrubber.scrubPaths(asOf)
+        self.reason = CapabilityRadarTextScrubber.scrubPaths(reason)
+        self.inventoryLayers = inventoryLayers
+        self.workflowReadiness = workflowReadiness
+        self.bareChat30d = bareChat30d
+    }
+
+    public static func unavailable(reason: String = "source_unavailable") -> Self {
+        Self(
+            schemaVersion: expectedSchemaVersion,
+            status: "unavailable",
+            generatedAt: nil,
+            asOf: nil,
+            reason: reason,
+            inventoryLayers: CapabilityInventoryLayers(
+                canonicalGlobal: CapabilityCanonicalGlobalLayer(status: "unavailable", count: nil, syncedCount: nil),
+                repoLocal: CapabilityRepoLocalLayer(status: "unavailable", count: nil, scannedRepoCount: nil),
+                workJob: CapabilityWorkJobLayer(status: "unavailable", count: nil, reason: reason),
+                hostManaged: CapabilityHostManagedLayer(status: "unavailable", count: nil),
+                linkedCollectedTools: CapabilityLinkedToolsLayer(status: "unavailable", repoCount: nil, noteCount: nil)
+            ),
+            workflowReadiness: CapabilityWorkflowReadiness(status: "unavailable"),
+            bareChat30d: CapabilityBareChatSummary(status: "unavailable")
+        )
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedSchema = (try? container.decodeIfPresent(String.self, forKey: .schemaVersion)) ?? ""
+        guard decodedSchema == Self.expectedSchemaVersion else {
+            self = .unavailable(reason: "invalid_schema")
+            return
+        }
+        if container.contains(.inventoryLayers) || container.contains(.workflowReadiness) || container.contains(.bareChat30d) {
+            self = Self.decodeNormalized(from: container, schemaVersion: decodedSchema)
+        } else {
+            self = Self.decodeRaw(from: container, schemaVersion: decodedSchema)
+        }
+    }
+
+    private static func decodeNormalized(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        schemaVersion: String
+    ) -> Self {
+        let resolvedStatus = (try? container.decodeIfPresent(String.self, forKey: .status)) ?? "unavailable"
+        let genAt = try? container.decodeIfPresent(String.self, forKey: .generatedAt)
+        let decodedAsOf = (try? container.decodeIfPresent(String.self, forKey: .asOf)) ?? genAt
+        let decodedReason = try? container.decodeIfPresent(String.self, forKey: .reason)
+        let inv = (try? container.decodeIfPresent(CapabilityInventoryLayers.self, forKey: .inventoryLayers))
+            ?? CapabilityInventoryLayers()
+        let wf = (try? container.decodeIfPresent(CapabilityWorkflowReadiness.self, forKey: .workflowReadiness))
+            ?? CapabilityWorkflowReadiness()
+        let bc = (try? container.decodeIfPresent(CapabilityBareChatSummary.self, forKey: .bareChat30d))
+            ?? CapabilityBareChatSummary()
+        return Self(
+            schemaVersion: schemaVersion,
+            status: resolvedStatus,
+            generatedAt: genAt,
+            asOf: decodedAsOf,
+            reason: decodedReason,
+            inventoryLayers: inv,
+            workflowReadiness: wf,
+            bareChat30d: bc
+        )
+    }
+
+    private static func decodeRaw(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        schemaVersion: String
+    ) -> Self {
+        guard let genAt = try? container.decode(String.self, forKey: .generatedAt),
+              let genDate = WorkStatusDerivationHelper.parseActivityTimestamp(genAt),
+              let coverage = try? container.decode([String: CapabilityRawCoverageSection].self, forKey: .coverageAndFreshness),
+              let rawInv = try? container.decode(CapabilityInventoryLayers.self, forKey: .inventory),
+              let rawGraph = try? container.decode(CapabilityRawGraphSection.self, forKey: .nodesAndEdges),
+              let rawTopics = try? container.decode(CapabilityRawTopicJoinMatrix.self, forKey: .topicJoinMatrix),
+              let rawBare = try? container.decode(CapabilityBareChatSummary.self, forKey: .bareChatGaps) else {
+            return .unavailable(reason: "invalid_schema")
+        }
+        let topStatus = Date().timeIntervalSince(genDate) > 7.0 * 86_400.0 ? "stale" : "observed"
+        func sectionStatus(_ current: String, _ key: String) -> String {
+            let base = (current != "unavailable" && !current.isEmpty) ? current : (coverage[key]?.status ?? "unavailable")
+            return (base == "observed" && topStatus == "stale") ? "stale" : base
+        }
+        let invLayers = Self.projectRawInventory(rawInv, coverage: coverage, sectionStatus: sectionStatus)
+        let wfReadiness = Self.projectRawWorkflow(rawGraph, topics: rawTopics, sectionStatus: sectionStatus)
+        let bareSummary = CapabilityBareChatSummary(
+            status: sectionStatus(rawBare.status, "aidata_warehouse"),
+            windowDays: rawBare.windowDays,
+            windowStart: rawBare.windowStart,
+            windowEnd: rawBare.windowEnd,
+            measuredSessions: rawBare.measuredSessions,
+            confirmedBareSessions: rawBare.confirmedBareSessions,
+            confirmedBareTurns: rawBare.confirmedBareTurns,
+            confirmedBareTokens: rawBare.confirmedBareTokens,
+            multicaBoilerplateFiltered: rawBare.multicaBoilerplateFiltered,
+            unattributedTurns: rawBare.unattributedTurns,
+            unattributedSessions: rawBare.unattributedSessions,
+            unattributedRequests: rawBare.unattributedRequests,
+            isolationNote: rawBare.isolationNote,
+            hotspots: rawBare.hotspots
+        )
+        return Self(
+            schemaVersion: schemaVersion,
+            status: topStatus,
+            generatedAt: genAt,
+            asOf: genAt,
+            reason: topStatus == "stale" ? "source_stale" : nil,
+            inventoryLayers: invLayers,
+            workflowReadiness: wfReadiness,
+            bareChat30d: bareSummary
+        )
+    }
+
+    private static func projectRawInventory(
+        _ rawInv: CapabilityInventoryLayers,
+        coverage: [String: CapabilityRawCoverageSection],
+        sectionStatus: (String, String) -> String
+    ) -> CapabilityInventoryLayers {
+        CapabilityInventoryLayers(
+            canonicalGlobal: CapabilityCanonicalGlobalLayer(
+                status: sectionStatus(rawInv.canonicalGlobal.status, "layer1_canonical_skills"),
+                count: rawInv.canonicalGlobal.count,
+                syncedCount: rawInv.canonicalGlobal.syncedCount
+            ),
+            repoLocal: CapabilityRepoLocalLayer(
+                status: sectionStatus(rawInv.repoLocal.status, "layer2_repo_local_skills"),
+                count: rawInv.repoLocal.count,
+                scannedRepoCount: rawInv.repoLocal.scannedRepoCount
+            ),
+            workJob: CapabilityWorkJobLayer(
+                status: sectionStatus(rawInv.workJob.status, "layer3_work_job_skills"),
+                count: rawInv.workJob.count,
+                reason: rawInv.workJob.reason ?? coverage["layer3_work_job_skills"]?.reason
+            ),
+            hostManaged: CapabilityHostManagedLayer(
+                status: sectionStatus(rawInv.hostManaged.status, "layer4_host_managed_skills"),
+                count: rawInv.hostManaged.count
+            ),
+            linkedCollectedTools: CapabilityLinkedToolsLayer(
+                status: sectionStatus(rawInv.linkedCollectedTools.status, "linked_collected_tools"),
+                repoCount: rawInv.linkedCollectedTools.repoCount,
+                noteCount: rawInv.linkedCollectedTools.noteCount
+            )
+        )
+    }
+
+    private static func projectRawWorkflow(
+        _ rawGraph: CapabilityRawGraphSection,
+        topics: CapabilityRawTopicJoinMatrix,
+        sectionStatus: (String, String) -> String
+    ) -> CapabilityWorkflowReadiness {
+        let wfStatus = sectionStatus("unavailable", "workflow_nodes_catalog")
+        let topicAvail = ["observed", "stale", "partial"].contains(sectionStatus("unavailable", "m2_domain_map"))
+        let sc = rawGraph.summaryCounts
+        return CapabilityWorkflowReadiness(
+            status: wfStatus,
+            totalNodes: sc?.totalNodes,
+            greenNodes: sc?.byLamp?.green,
+            yellowNodes: sc?.byLamp?.yellow,
+            orangeNodes: sc?.byLamp?.orange,
+            redNodes: sc?.byLamp?.red,
+            closedLoopNodes: sc?.byInternalReadiness?.closedLoop,
+            partialNodes: sc?.byInternalReadiness?.partial,
+            unmappedStubNodes: sc?.byInternalReadiness?.unmappedStub,
+            brokenEdgesTotal: sc?.brokenEdgesTotal,
+            brokenEdgesOpen: sc?.brokenEdgesOpen,
+            brokenEdges: rawGraph.brokenEdges ?? [],
+            subWorkflowsTotal: sc?.subWorkflowsTotal,
+            loopsTotal: sc?.selfEvolutionLoopsTotal,
+            loopsBacklog: sc?.selfEvolutionLoopsBacklog,
+            topicsCount: topicAvail ? topics.topicCount : nil,
+            topicsCovered: topicAvail ? topics.summaryByCoverage?.covered : nil,
+            topicsWorkflowOnly: topicAvail ? topics.summaryByCoverage?.workflowOnly : nil,
+            topicsGap: topicAvail ? topics.summaryByCoverage?.gap : nil
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(generatedAt, forKey: .generatedAt)
+        try container.encodeIfPresent(asOf, forKey: .asOf)
+        try container.encodeIfPresent(reason, forKey: .reason)
+        try container.encode(inventoryLayers, forKey: .inventoryLayers)
+        try container.encode(workflowReadiness, forKey: .workflowReadiness)
+        try container.encode(bareChat30d, forKey: .bareChat30d)
+    }
+}
+
 public struct WorkStatusWorkbenchSnapshot: Codable, Sendable, Equatable {
     public let contract: String
     public let schemaVersion: Int
@@ -1884,6 +2924,7 @@ public struct WorkStatusWorkbenchSnapshot: Codable, Sendable, Equatable {
     public let skillVersionCohorts: [WorkStatusSkillVersionCohort]
     public let repoDeliveredGroups: [WorkStatusRepoDeliveredGroup]
     public let goals: [WorkStatusGoalRow]
+    public let capabilityRadar: CapabilityRadarSnapshot?
     public let errors: [String]
 
     enum CodingKeys: String, CodingKey {
@@ -1902,6 +2943,7 @@ public struct WorkStatusWorkbenchSnapshot: Codable, Sendable, Equatable {
         case skillVersionCohorts = "skill_version_cohorts"
         case repoDeliveredGroups = "repo_delivered_groups"
         case goals
+        case capabilityRadar = "capability_radar"
         case errors
     }
 
@@ -1921,6 +2963,7 @@ public struct WorkStatusWorkbenchSnapshot: Codable, Sendable, Equatable {
         skillVersionCohorts: [WorkStatusSkillVersionCohort] = [],
         repoDeliveredGroups: [WorkStatusRepoDeliveredGroup]? = nil,
         goals: [WorkStatusGoalRow] = [],
+        capabilityRadar: CapabilityRadarSnapshot? = nil,
         errors: [String] = []
     ) {
         self.contract = contract
@@ -1942,6 +2985,7 @@ public struct WorkStatusWorkbenchSnapshot: Codable, Sendable, Equatable {
             repoDeliveredGroups ?? WorkStatusDerivationHelper.deriveRepoDeliveredGroups(from: uniqueGoals)
         )
         self.goals = uniqueGoals
+        self.capabilityRadar = capabilityRadar
         self.errors = errors
     }
 
@@ -1978,6 +3022,7 @@ public struct WorkStatusWorkbenchSnapshot: Codable, Sendable, Equatable {
                 ?? WorkStatusDerivationHelper.deriveRepoDeliveredGroups(from: decodedGoals)
         )
         self.goals = decodedGoals
+        self.capabilityRadar = try? container.decodeIfPresent(CapabilityRadarSnapshot.self, forKey: .capabilityRadar)
         self.errors = (try? container.decode([String].self, forKey: .errors)) ?? []
     }
 }
@@ -4654,6 +5699,7 @@ extension LiveDashboardTelemetryReader {
         public var skillsROI: SkillsRoiSnapshot?
         public var agentEfficiency: AgentEfficiencyWorkbenchSnapshot?
         public var workStatus: WorkStatusWorkbenchSnapshot?
+        public var capabilityRadar: CapabilityRadarSnapshot?
     }
 
     @MainActor
@@ -4665,6 +5711,7 @@ extension LiveDashboardTelemetryReader {
         let skillsURL = home.appendingPathComponent("Library/Application Support/AIDash/jobs/aidata-digest/skills-roi.json")
         let agentEffURL = home.appendingPathComponent("Library/Application Support/AIDash/jobs/aidata-digest/agent-efficiency.json")
         let workStatusURL = home.appendingPathComponent("Library/Application Support/AIDash/jobs/aidata-digest/work-status.json")
+        let capabilityRadarURL = home.appendingPathComponent(".local/state/workflow-hub/capability-radar.json")
         let iCloudJobs = iCloudSyncRootURL(homeURL: home).appendingPathComponent("jobs/aidata-digest", isDirectory: true)
         let iCloudSkillsURL = iCloudJobs.appendingPathComponent("skills-roi.json")
         let iCloudAgentEffURL = iCloudJobs.appendingPathComponent("agent-efficiency.json")
@@ -4675,6 +5722,7 @@ extension LiveDashboardTelemetryReader {
             fileCacheSignature(for: skillsURL),
             fileCacheSignature(for: agentEffURL),
             fileCacheSignature(for: workStatusURL),
+            fileCacheSignature(for: capabilityRadarURL),
             fileCacheSignature(for: iCloudSkillsURL),
             fileCacheSignature(for: iCloudAgentEffURL),
             fileCacheSignature(for: iCloudWorkStatusURL),
@@ -4689,9 +5737,56 @@ extension LiveDashboardTelemetryReader {
         populateMagpieEfficiencySummary(&summary, magpieURL: magpieURL)
         populateWarehouseReviewSummary(&summary, whURL: whURL)
         summary.skillsROI = loadSkillsRoiSnapshot(homeURL: home)
+        let directRadar = loadCapabilityRadarSnapshot(homeURL: home)
+        summary.capabilityRadar = resolvePreferredCapabilityRadar([
+            summary.workStatus?.capabilityRadar,
+            summary.skillsROI?.capabilityRadar,
+            directRadar,
+        ])
         DashboardTelemetryMainActorCache.cachedLiveEfficiencyKey = cacheKey
         DashboardTelemetryMainActorCache.cachedLiveEfficiencySummary = summary
         return summary
+    }
+
+    nonisolated public static func resolvePreferredCapabilityRadar(
+        _ candidates: [CapabilityRadarSnapshot?]
+    ) -> CapabilityRadarSnapshot? {
+        let compact = candidates.compactMap { $0 }
+        guard !compact.isEmpty else { return nil }
+        func pickFreshest(withStatus targetStatus: String) -> CapabilityRadarSnapshot? {
+            let matching = compact.filter { $0.status == targetStatus }
+            guard var best = matching.first else { return nil }
+            var bestDate = parseISO8601Date(best.generatedAt ?? best.asOf ?? "")
+            for candidate in matching.dropFirst() {
+                guard let candidateDate = parseISO8601Date(candidate.generatedAt ?? candidate.asOf ?? "") else {
+                    continue
+                }
+                if let currentBestDate = bestDate {
+                    if candidateDate > currentBestDate {
+                        best = candidate
+                        bestDate = candidateDate
+                    }
+                } else {
+                    best = candidate
+                    bestDate = candidateDate
+                }
+            }
+            return best
+        }
+        return pickFreshest(withStatus: "observed")
+            ?? pickFreshest(withStatus: "stale")
+            ?? compact.first
+    }
+
+    @MainActor
+    public static func loadCapabilityRadarSnapshot(homeURL: URL) -> CapabilityRadarSnapshot? {
+        let url = homeURL.appendingPathComponent(".local/state/workflow-hub/capability-radar.json")
+        guard !isCloudDocsPath(url),
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return (try? JSONDecoder().decode(CapabilityRadarSnapshot.self, from: data))
+            ?? .unavailable(reason: "invalid_schema")
     }
 
     @MainActor

@@ -222,6 +222,57 @@
     // swiftlint:disable:next type_body_length
     public struct SkillsRoiDiagnosticsCardView: View {
         let summary: LiveDashboardTelemetryReader.LiveEfficiencySummary?
+        public static func capabilityRadarSummaryText(_ radar: CapabilityRadarSnapshot) -> String {
+            guard radar.isAvailable else {
+                return skillsText(
+                    "radar_unavailable_strip",
+                    "四层技能全景与无技能裸聊雷达：暂未采集（未连接或快照缺失）"
+                )
+            }
+            let layers = radar.inventoryLayers
+            let uncollectedText = skillsText("radar_uncollected", "暂未采集")
+            let cText = layers.canonicalGlobal.count.map(String.init) ?? uncollectedText
+            let rText = layers.repoLocal.count.map(String.init) ?? uncollectedText
+            let wIsUncollected = layers.workJob.count == nil || layers.workJob.status == "unavailable"
+            let wText = wIsUncollected ? uncollectedText : String(layers.workJob.count ?? 0)
+            let hText = layers.hostManaged.count.map(String.init) ?? uncollectedText
+            let tText = layers.linkedCollectedTools.repoCount.map(String.init) ?? uncollectedText
+            let bare = radar.bareChat30d
+            let bareSummaryText: String = {
+                if let sCount = bare.confirmedBareSessions {
+                    if let tCount = bare.confirmedBareTurns {
+                        return DashboardL10n.format(
+                            "dashboard.skills_roi.radar_bare_sessions_turns",
+                            "无技能裸聊 %lld 会话（%lld 轮）",
+                            sCount,
+                            tCount
+                        )
+                    }
+                    return DashboardL10n.format(
+                        "dashboard.skills_roi.radar_bare_sessions_only",
+                        "无技能裸聊 %lld 会话",
+                        sCount
+                    )
+                }
+                return "\(skillsText("radar_bare_title", "近 30 天无技能裸聊")) \(uncollectedText)"
+            }()
+            let hotspots = Array(bare.hotspots.filter { ($0.bucketID ?? "").isEmpty == false }.prefix(3)).map { spot -> String in
+                let bName = SkillsPseudoSkillGuard.scrubAcademicCodes(spot.bucketID ?? "")
+                return spot.sessionCount.map { "\(bName) \($0)" } ?? bName
+            }
+            return [
+                skillsText("radar_inventory_title", "四层技能清单与外部参考库"),
+                "\(skillsText("radar_layer_global", "全局核心")) \(cText)",
+                "\(skillsText("radar_layer_repo", "项目专属")) \(rText)",
+                "\(skillsText("radar_layer_work", "工作端")) \(wText)",
+                "\(skillsText("radar_layer_host", "平台内置")) \(hText)",
+                "\(skillsText("radar_layer_tools", "收藏工具库")) \(tText)",
+                skillsText("radar_bare_section", "近 30 天无技能裸聊空白区"),
+                bareSummaryText,
+                hotspots.joined(separator: " · "),
+                skillsText("radar_isolation_short", "已排除未支持归因采集源"),
+            ].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
         @State private var lens: SkillsRoiLens
         @State private var showingMetadata = false
         private let theme = Theme.system
@@ -348,7 +399,190 @@
                 }
             }
 
+            if let radar = LiveDashboardTelemetryReader.resolvePreferredCapabilityRadar([
+                summary?.capabilityRadar,
+                report.capabilityRadar,
+            ]) {
+                capabilityRadarOverviewStrip(radar)
+            }
+
             objectStage(report)
+        }
+
+        @ViewBuilder private func capabilityRadarOverviewStrip(_ radar: CapabilityRadarSnapshot) -> some View {
+            if radar.isAvailable {
+                observedCapabilityRadarStrip(radar)
+            } else {
+                unavailableCapabilityRadarStrip
+            }
+        }
+
+        private func observedCapabilityRadarStrip(_ radar: CapabilityRadarSnapshot) -> some View {
+            VStack(alignment: .leading, spacing: 8) {
+                capabilityRadarInventoryRow(radar)
+                Divider().overlay(theme.neutrals.border.opacity(0.35))
+                capabilityRadarBareChatRow(radar.bareChat30d)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.neutrals.inner, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityIdentifier("skills-capability-radar-strip")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.capabilityRadarSummaryText(radar))
+            .captureDashboardGeometry(id: "skills-capability-radar-strip", role: "capabilityStrip")
+        }
+
+        private func capabilityRadarInventoryRow(_ radar: CapabilityRadarSnapshot) -> some View {
+            let layers = radar.inventoryLayers
+            let uncollectedText = skillsText("radar_uncollected", "暂未采集")
+            let cText = layers.canonicalGlobal.count.map(String.init) ?? uncollectedText
+            let rText = layers.repoLocal.count.map(String.init) ?? uncollectedText
+            let wIsUncollected = layers.workJob.count == nil || layers.workJob.status == "unavailable"
+            let wText = wIsUncollected ? uncollectedText : String(layers.workJob.count ?? 0)
+            let hText = layers.hostManaged.count.map(String.init) ?? uncollectedText
+            let tText = layers.linkedCollectedTools.repoCount.map(String.init) ?? uncollectedText
+            let pillsRow = HStack(spacing: 6) {
+                radarLayerPill(skillsText("radar_layer_global", "全局核心"), value: cText, emphasized: true)
+                radarLayerPill(skillsText("radar_layer_repo", "项目专属"), value: rText)
+                radarLayerPill(skillsText("radar_layer_work", "工作端"), value: wText, muted: wIsUncollected)
+                radarLayerPill(skillsText("radar_layer_host", "平台内置"), value: hText)
+                radarLayerPill(skillsText("radar_layer_tools", "收藏工具库"), value: tText)
+            }
+            return ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text(skillsText("radar_inventory_title", "四层技能清单与外部参考库"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    pillsRow
+                    Spacer(minLength: 4)
+                    if radar.status == "stale" {
+                        Text(skillsText("radar_status_stale", "缓存快照"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(theme.warningOnSubtle)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(theme.warning.opacity(0.14), in: Capsule())
+                    }
+                }
+                .frame(minWidth: 740)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(skillsText("radar_inventory_title", "四层技能清单与外部参考库"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    pillsRow
+                }
+            }
+        }
+
+        private func capabilityRadarBareChatRow(_ bare: CapabilityBareChatSummary) -> some View {
+            let uncollectedText = skillsText("radar_uncollected", "暂未采集")
+            let bareSummaryText: String = {
+                if let sCount = bare.confirmedBareSessions {
+                    if let tCount = bare.confirmedBareTurns {
+                        return DashboardL10n.format(
+                            "dashboard.skills_roi.radar_bare_sessions_turns",
+                            "无技能裸聊 %lld 会话（%lld 轮）",
+                            sCount,
+                            tCount
+                        )
+                    }
+                    return DashboardL10n.format("dashboard.skills_roi.radar_bare_sessions_only", "无技能裸聊 %lld 会话", sCount)
+                }
+                return "\(skillsText("radar_bare_title", "近 30 天无技能裸聊")) \(uncollectedText)"
+            }()
+            let topHotspots = Array(bare.hotspots.filter { ($0.bucketID ?? "").isEmpty == false }.prefix(3))
+            let hotspotCapsules = HStack(spacing: 6) {
+                ForEach(topHotspots) { spot in
+                    let bName = SkillsPseudoSkillGuard.scrubAcademicCodes(spot.bucketID ?? "")
+                    let sText = spot.sessionCount.map { "\(bName) \($0)" } ?? bName
+                    Text(sText)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(theme.text(.body))
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(theme.neutrals.card, in: Capsule())
+                }
+            }
+            return ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text(skillsText("radar_bare_section", "近 30 天无技能裸聊空白区"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(bareSummaryText)
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(theme.neutrals.text1)
+                    hotspotCapsules
+                    Spacer(minLength: 4)
+                    Text(skillsText("radar_isolation_short", "已排除未支持归因采集源"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(minWidth: 740)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(skillsText("radar_bare_section", "近 30 天无技能裸聊空白区"))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(bareSummaryText)
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(theme.neutrals.text1)
+                    }
+                    hotspotCapsules
+                    Text(skillsText("radar_isolation_short", "已排除未支持归因采集源"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+
+        private var unavailableCapabilityRadarStrip: some View {
+            let unavailableStripLabel = skillsText(
+                "radar_unavailable_strip",
+                "四层技能全景与无技能裸聊雷达：暂未采集（未连接或快照缺失）"
+            )
+            return HStack(spacing: 8) {
+                Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(unavailableStripLabel)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.neutrals.inner, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .accessibilityIdentifier("skills-capability-radar-unavailable")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(unavailableStripLabel)
+            .captureDashboardGeometry(id: "skills-capability-radar-unavailable", role: "capabilityStrip")
+        }
+
+        private func radarLayerPill(_ title: String, value: String, emphasized: Bool = false, muted: Bool = false) -> some View {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(muted ? theme.text(.meta) : (emphasized ? theme.primary.primaryText : theme.neutrals.text1))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                emphasized ? theme.primary.primary.opacity(0.12) : theme.neutrals.card,
+                in: Capsule()
+            )
+            .lineLimit(1)
         }
 
         @ViewBuilder private func objectStage(_ report: SkillsRoiReport) -> some View {
@@ -2374,6 +2608,18 @@
         public static let forbiddenSlugs: Set<String> = [
             "tests", "leepepe", "pull", "main", "scripts", "skills",
             "head", "origin", "pr", "issue", "issues", "master", "refs", "tags",
+            "unmeasured",
+            "speckit-agent-context-update",
+            "speckit-analyze",
+            "speckit-checklist",
+            "speckit-clarify",
+            "speckit-constitution",
+            "speckit-converge",
+            "speckit-implement",
+            "speckit-plan",
+            "speckit-specify",
+            "speckit-tasks",
+            "speckit-taskstoissues",
         ]
 
         public static func isPseudoSkill(_ raw: String) -> Bool {
@@ -3425,6 +3671,7 @@
         public let skillRetro: SkillRetroFourLayerSummary?
         public let qualityBehavior: [SkillQualityBehaviorRow]?
         public let qualityJudge: SkillQualityJudgeSummary?
+        public let capabilityRadar: CapabilityRadarSnapshot?
         public let errors: [String]
 
         public var resolvedSkillRetro: SkillRetroFourLayerSummary {
@@ -3477,9 +3724,12 @@
             skillRetro = (try? f.value("skill_retro", as: SkillRetroFourLayerSummary.self)) ?? diag.skillRetro
             qualityBehavior = try? f.value("quality_behavior")
             qualityJudge = try? f.value("quality_judge")
+            capabilityRadar = try? f.value("capability_radar", as: CapabilityRadarSnapshot.self)
             errors = try f.value("errors") ?? []
         }
     }
+
+    extension CapabilityRadarSnapshot: SkillsObjectPopulation {}
 
     extension SkillsPinHealth: SkillsObjectPopulation {}
     extension SkillsGateHealth: SkillsObjectPopulation {}

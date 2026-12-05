@@ -32,6 +32,8 @@ import serve
 from config import ICLOUD_DRIVE_ROOT, resolve_icloud_sync_dir
 from quality_contracts import canonical_skill
 
+from L5_apps.digest.capability_radar_bridge import load_capability_radar_summary
+
 
 def _l4_work_stream_query() -> str:
     return "retro/" + "goal_session_work_stream"
@@ -1044,8 +1046,9 @@ def build_work_status_snapshot(
     table_present: bool = True,
     window_cst: str = "14d",
     errors: list[str] | None = None,
+    capability_radar_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Build schema_version=1 `aidash-work-status/v1` snapshot dictionary."""
+    """Build work-status/v1 with an additive, null-safe capability radar."""
     rows = [dict(r) for r in (stream_rows or []) if isinstance(r, Mapping)]
     problems = list(errors or [])
     retro_by_goal = goal_retro_findings or {}
@@ -1402,6 +1405,7 @@ def build_work_status_snapshot(
         "repo_delivered_groups": repo_delivered_groups,
         "goals": goals_out,
     }
+    payload["capability_radar"] = load_capability_radar_summary(capability_radar_path=capability_radar_path)
     if problems:
         payload["errors"] = problems
     return payload
@@ -1530,6 +1534,7 @@ def write_snapshot(
     warehouse_db: Path | None = None,
     query_runner: Callable[..., tuple[list[tuple[Any, ...]], list[str]]] | None = None,
     icloud_sync_dir: Path | None = None,
+    capability_radar_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run L4 work-stream query, enrich with retro signals, and atomically write work-status.json."""
     runner = query_runner or serve.run_query
@@ -1572,6 +1577,7 @@ def write_snapshot(
         table_present=table_present,
         window_cst=f"{max(1, int(days))}d",
         errors=errors,
+        capability_radar_path=capability_radar_path,
     )
 
     output.parent.mkdir(parents=True, exist_ok=True)

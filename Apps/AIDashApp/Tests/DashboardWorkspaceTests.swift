@@ -1109,7 +1109,7 @@ struct DashboardWorkspaceTests {
         }
 
         let sample = AIDashPreviewSampleData.fallback()
-        #expect(sample.skills.count == 24)
+        #expect(sample.skills.count == 34)
         #expect(sample.skills.allSatisfy { !$0.trend14d.isEmpty && ($0.deltaText.contains("▲") || $0.deltaText.contains("▼")) })
         #expect(sample.inspections.count == 7)
         #expect(sample.repos.map(\.repoName) == ["user-skills", "AIDash", "Financial", "VitalStride"])

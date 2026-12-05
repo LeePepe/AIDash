@@ -3,8 +3,16 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
+import pytest
 from L5_apps.digest import work_status_snapshot as wss
+
+from tests.test_skills_roi_snapshot import (
+    _assert_capability_radar_observed,
+    _assert_capability_radar_unavailable,
+    _capability_radar_fixture,
+)
 
 _BANNED_LABEL_PATTERNS = (
     re.compile(r"\bS(?:[1-9]|1[0-2])\b"),
@@ -1049,3 +1057,54 @@ def test_generic_role_pseudo_goals_fold_into_unassigned_while_preserving_honest_
     assert by_gid["goal-done-pr"]["status"] == "done"
 
 
+
+
+
+def test_work_status_snapshot_projects_and_persists_observed_capability_radar(tmp_path):
+    source = tmp_path / "capability-radar.json"
+    source.write_text(json.dumps(_capability_radar_fixture()), encoding="utf-8")
+    output = tmp_path / "work-status.json"
+    payload = wss.write_snapshot(
+        output, query_runner=lambda *_args: ([], []), icloud_sync_dir=tmp_path / "icloud",
+        capability_radar_path=source,
+    )
+    _assert_capability_radar_observed(payload["capability_radar"])
+    assert payload["coverage_status"] == "missing"
+    assert json.loads(output.read_text())["capability_radar"] == payload["capability_radar"]
+    mirror = tmp_path / "icloud" / "jobs" / "aidata-digest" / "work-status.json"
+    assert json.loads(mirror.read_text())["capability_radar"] == payload["capability_radar"]
+
+
+@pytest.mark.parametrize("source_case", ["missing", "corrupt", "wrong_schema"])
+def test_work_status_snapshot_capability_radar_unavailable_is_not_zero(tmp_path, source_case):
+    path = tmp_path / "capability-radar.json"
+    if source_case == "corrupt":
+        path.write_text("{", encoding="utf-8")
+    elif source_case == "wrong_schema":
+        fixture = _capability_radar_fixture()
+        fixture["schema_version"] = "capability-radar/v2"
+        path.write_text(json.dumps(fixture), encoding="utf-8")
+    payload = wss.build_work_status_snapshot(capability_radar_path=path)
+    _assert_capability_radar_unavailable(payload["capability_radar"])
+
+
+def test_work_status_snapshot_stale_radar_retains_counts_without_faking_offline_work(tmp_path):
+    fixture = _capability_radar_fixture()
+    fixture["generated_at"] = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()  # noqa: UP017
+    path = tmp_path / "capability-radar.json"
+    path.write_text(json.dumps(fixture), encoding="utf-8")
+    payload = wss.build_work_status_snapshot(capability_radar_path=path)
+    radar = payload["capability_radar"]
+    assert radar["status"] == "stale"
+    assert radar["workflow_readiness"]["status"] == "stale"
+    assert radar["bare_chat_30d"]["status"] == "stale"
+    assert radar["workflow_readiness"]["broken_edges_total"] == 16
+    assert radar["inventory_layers"]["canonical_global"]["count"] == 33
+    assert radar["inventory_layers"]["work_job"]["count"] is None
+
+
+def test_work_status_snapshot_default_capability_radar_is_hermetic(monkeypatch):
+    monkeypatch.delenv("CAPABILITY_RADAR_PATH", raising=False)
+    radar = wss.build_work_status_snapshot()["capability_radar"]
+    _assert_capability_radar_unavailable(radar)
+    assert radar["reason"] == "hermetic_test_default"

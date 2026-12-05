@@ -3829,6 +3829,42 @@
         }
       }
     },
+    "dashboard.preview.tab1.expand_weekly": {
+      "comment": "Preview host disclosure for the Tab 1 asymmetric hero deck.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show weekly comparison details"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开周度对比明细"
+          }
+        }
+      }
+    },
+    "dashboard.preview.tab2.expand_inventory": {
+      "comment": "Preview host disclosure for the Tab 2 asymmetric hero deck.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show active and idle skill list"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开闲置与主力清单"
+          }
+        }
+      }
+    },
     "dashboard.preview_host.open": {
       "comment": "Toolbar entry for the native 3-section PreviewHost gallery.",
       "extractionState": "manual",
@@ -5864,24 +5900,7 @@
         }
       }
     },
-    "dashboard.scheduled_pulse.semantic.running": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行中"
-          }
-        }
-      }
-    },
-        "dashboard.scheduled_pulse.semantic.overdue": {
+    "dashboard.scheduled_pulse.semantic.overdue": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -5911,6 +5930,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "重试"
+          }
+        }
+      }
+    },
+    "dashboard.scheduled_pulse.semantic.running": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行中"
           }
         }
       }
@@ -10535,6 +10571,258 @@
         }
       }
     },
+    "dashboard.skills_roi.radar_bare_section": {
+      "comment": "Skills ROI capability radar bare-chat section header.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "30d Unskilled Bare-Chat Whitespace"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近 30 天无技能裸聊空白区"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_bare_sessions_only": {
+      "comment": "Skills ROI capability radar bare-chat sessions count.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bare Chat %lld sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无技能裸聊 %lld 会话"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_bare_sessions_turns": {
+      "comment": "Skills ROI capability radar bare-chat sessions and turns count.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bare Chat %lld sessions (%lld turns)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无技能裸聊 %lld 会话（%lld 轮）"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_bare_title": {
+      "comment": "Skills ROI capability radar bare-chat fallback title.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "30d Bare Chat"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "近 30 天无技能裸聊"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_inventory_title": {
+      "comment": "Skills ROI capability radar 4-layer inventory header.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Four-Layer Skill Inventory & Reference Library"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "四层技能清单与外部参考库"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_isolation_short": {
+      "comment": "Skills ROI capability radar unattributed telemetry isolation caption.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unattributed sources excluded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已排除未支持归因采集源"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_layer_global": {
+      "comment": "Skills ROI capability radar canonical global layer pill.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Global Core"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全局核心"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_layer_host": {
+      "comment": "Skills ROI capability radar host-managed layer pill.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Platform Built-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平台内置"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_layer_repo": {
+      "comment": "Skills ROI capability radar repo-local layer pill.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repo-Specific"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目专属"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_layer_tools": {
+      "comment": "Skills ROI capability radar linked collected tools pill.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Tool Vault"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收藏工具库"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_layer_work": {
+      "comment": "Skills ROI capability radar work/job layer pill.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work Endpoint"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作端"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_status_stale": {
+      "comment": "Skills ROI capability radar stale snapshot badge.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cached Snapshot"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存快照"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_unavailable_strip": {
+      "comment": "Skills ROI capability radar unavailable banner.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4-Layer Skill Panorama & Bare-Chat Radar: Not collected (disconnected or missing snapshot)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "四层技能全景与无技能裸聊雷达：暂未采集（未连接或快照缺失）"
+          }
+        }
+      }
+    },
+    "dashboard.skills_roi.radar_uncollected": {
+      "comment": "Skills ROI capability radar unavailable count placeholder.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Collected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂未采集"
+          }
+        }
+      }
+    },
     "dashboard.skills_roi.raw_edit_churn": {
       "extractionState": "manual",
       "localizations": {
@@ -13150,42 +13438,6 @@
         }
       }
     },
-    "dashboard.preview.tab1.expand_weekly": {
-      "comment": "Preview host disclosure for the Tab 1 asymmetric hero deck.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show weekly comparison details"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展开周度对比明细"
-          }
-        }
-      }
-    },
-    "dashboard.preview.tab2.expand_inventory": {
-      "comment": "Preview host disclosure for the Tab 2 asymmetric hero deck.",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show active and idle skill list"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展开闲置与主力清单"
-          }
-        }
-      }
-    },
     "dashboard.work_status.missing_desc": {
       "comment": "3-Section AI Work Status Workbench UI copy.",
       "extractionState": "manual",
@@ -13254,6 +13506,114 @@
           "stringUnit": {
             "state": "translated",
             "value": "已观测 %lld 个会话 · 缺省指标保持诚实留白"
+          }
+        }
+      }
+    },
+    "dashboard.work_status.radar_broken_edges": {
+      "comment": "Goal workbench capability radar open broken handoffs.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Cross-Node Handoffs: %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待打通跨节点衔接 %lld 处"
+          }
+        }
+      }
+    },
+    "dashboard.work_status.radar_lamp_breakdown": {
+      "comment": "Goal workbench capability radar lamp breakdown.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Green %lld · Yellow %lld · Orange %lld · Red %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "绿灯 %lld · 黄灯 %lld · 橙灯 %lld · 红灯 %lld"
+          }
+        }
+      }
+    },
+    "dashboard.work_status.radar_loops_total": {
+      "comment": "Goal workbench capability radar self-evolution loops.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Self-Evolution Loops: %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自演进闭环 %lld 条"
+          }
+        }
+      }
+    },
+    "dashboard.work_status.radar_nodes_total": {
+      "comment": "Goal workbench capability radar total workflow nodes.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard Workflow Nodes: %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标准流程节点 %lld 个"
+          }
+        }
+      }
+    },
+    "dashboard.work_status.radar_topics_coverage": {
+      "comment": "Goal workbench capability radar topic coverage ratio.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Topic Coverage %lld/%lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "业务话题覆盖 %lld/%lld"
+          }
+        }
+      }
+    },
+    "dashboard.work_status.radar_unavailable": {
+      "comment": "Goal workbench capability radar unavailable strip.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Workflow capability radar not yet collected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作流能力雷达暂未采集"
           }
         }
       }

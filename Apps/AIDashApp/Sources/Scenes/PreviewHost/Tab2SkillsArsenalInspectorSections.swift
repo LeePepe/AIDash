@@ -20,8 +20,8 @@ private struct ScriptSpeedRow: Identifiable {
 @MainActor
 public enum Tab2SkillsArsenalInspectorSections {
     public static let descriptors: [PreviewVariantDescriptor] = [
-        PreviewVariantDescriptor(id: "tab2-v01", tab: .agentEfficiency, badgeCode: "V01", title: "Skills 家底总览与核心趋势卡", metricTags: ["24 个：活跃 21 / 闲置 3", "近 30 天调用 2,840 次 ▲", "一次成功率 89.2% ▲"], symbolName: "sparkles.rectangle.stack", topologySignature: "tab2-v01:5kpi-base-inventory+30d-call-trend+active-idle-drawer"),
-        PreviewVariantDescriptor(id: "tab2-v02", tab: .agentEfficiency, badgeCode: "V02", title: "每个 Skill 的调用次数排行榜与 14 天趋势线", metricTags: ["调用次数排行 ▲", "最近使用时间", "展开看全量 24 个 Skill"], symbolName: "list.number", topologySignature: "tab2-v02:top7-call-leaderboard+14d-sparkline+full24-drawer"),
+        PreviewVariantDescriptor(id: "tab2-v01", tab: .agentEfficiency, badgeCode: "V01", title: "Skills 家底总览与核心趋势卡", metricTags: ["34 个：活跃 31 / 闲置 3", "近 30 天调用 2,840 次 ▲", "一次成功率 89.2% ▲"], symbolName: "sparkles.rectangle.stack", topologySignature: "tab2-v01:5kpi-base-inventory+30d-call-trend+active-idle-drawer"),
+        PreviewVariantDescriptor(id: "tab2-v02", tab: .agentEfficiency, badgeCode: "V02", title: "每个 Skill 的调用次数排行榜与 14 天趋势线", metricTags: ["调用次数排行 ▲", "最近使用时间", "展开看全量 34 个 Skill"], symbolName: "list.number", topologySignature: "tab2-v02:top7-call-leaderboard+14d-sparkline+full24-drawer"),
         PreviewVariantDescriptor(id: "tab2-v03", tab: .agentEfficiency, badgeCode: "V03", title: "Skills 每日调用总次数趋势图（按四大用途分类堆叠）", metricTags: ["总控 · 设计 · 工程 · 数据", "每日调用量 ▲ +31%", "分类占比演进"], symbolName: "chart.bar.doc.horizontal", topologySignature: "tab2-v03:4category-stacked-daily-bars+filter-pill+category-summary-drawer"),
         PreviewVariantDescriptor(id: "tab2-v04", tab: .agentEfficiency, badgeCode: "V04", title: "各 Skill 任务成功率 vs 返工次数随时间变化", metricTags: ["首周 → 本周成功率 ▲", "返工次数 ▼ -38%", "主力 Skill 演进"], symbolName: "chart.line.uptrend.xyaxis", topologySignature: "tab2-v04:week1-to-week4-uplift-bars+rework-drop+all-active-drawer"),
         PreviewVariantDescriptor(id: "tab2-v05", tab: .agentEfficiency, badgeCode: "V05", title: "Skill 脚本调用次数与报错率下降趋势", metricTags: ["脚本调用 5,420 次 ▲", "自身报错率 8.4% → 1.1% ▼", "主力脚本排行"], symbolName: "terminal", topologySignature: "tab2-v05:script-calls-up-error-down-curve+top6-scripts+intercept-drawer"),
@@ -29,7 +29,7 @@ public enum Tab2SkillsArsenalInspectorSections {
         PreviewVariantDescriptor(id: "tab2-v07", tab: .agentEfficiency, badgeCode: "V07", title: "自动进化成绩单：Skill 自动优化前 vs 优化后效果对比", metricTags: ["成功率 73% → 92% ▲", "耗时 8.2m → 4.6m ▼", "后台自动升级"], symbolName: "wand.and.stars", topologySignature: "tab2-v07:before-after-auto-upgrade-bars+delta-pills+upgrade-notes-drawer"),
         PreviewVariantDescriptor(id: "tab2-v08", tab: .agentEfficiency, badgeCode: "V08", title: "近 7 天进步最快 ▲ vs 表现波动 ▼ 的 Skill 排行", metricTags: ["本周进步 Top 4 ▲", "波动关注 ▼ 自动排期", "周环比对比"], symbolName: "arrow.up.arrow.down.circle", topologySignature: "tab2-v08:dual-column-gainers-watchers+wow-delta-drawer"),
         PreviewVariantDescriptor(id: "tab2-v09", tab: .agentEfficiency, badgeCode: "V09", title: "Skill 内部参考文档实际使用率（常用 vs 救急用 vs 从未用过）", metricTags: ["常用 48 篇 · 救急 24 篇", "0 次阅读 9 篇", "自动精简省 Token ▼"], symbolName: "book.pages", topologySignature: "tab2-v09:3tier-doc-usage-bars+token-saved-sparkline+skill-doc-drawer"),
-        PreviewVariantDescriptor(id: "tab2-v10", tab: .agentEfficiency, badgeCode: "V10", title: "全部 24 个 Skill 全景小卡片矩阵（调用次数 + 成功率 + 趋势线）", metricTags: ["默认 Top 8 主力卡", "展开看齐 24 个 Skill", "14 天微折线 ▲"], symbolName: "square.grid.3x3.topleft.filled", topologySignature: "tab2-v10:compact-top8-bento-cards+14d-sparklines+all24-matrix-drawer")
+        PreviewVariantDescriptor(id: "tab2-v10", tab: .agentEfficiency, badgeCode: "V10", title: "全部 34 个 Skill 全景小卡片矩阵（调用次数 + 成功率 + 趋势线）", metricTags: ["默认 Top 8 主力卡", "展开看齐 34 个 Skill", "14 天微折线 ▲"], symbolName: "square.grid.3x3.topleft.filled", topologySignature: "tab2-v10:compact-top8-bento-cards+14d-sparklines+all24-matrix-drawer")
     ]
     @ViewBuilder
     public static func view(
@@ -531,16 +531,16 @@ private struct PreviewSkillsInventorySection: View {
     }
     private var drawerTitle: String {
         switch mode {
-        case .inventoryOverview: return "活跃主力 vs 3 个闲置 Skill 快速清单"
-        case .callLeaderboard: return "全部 24 个 Skill 完整调用次数排名表"
+        case .inventoryOverview: return "活跃主力 vs \(data.skills.filter(\.isIdle).count) 个闲置 Skill 快速清单"
+        case .callLeaderboard: return "全部 \(data.skills.count) 个 Skill 完整调用次数排名表"
         case .categoryDaily: return "四大用途类别调用量、平均成功率与环比增幅"
         case .successEvolution: return "全部活跃 Skill 成功率与返工次数对照表"
         case .scriptErrorDrop: return "自动化脚本拦截问题数与近期自愈记录"
         case .scriptSpeedTrend: return "各脚本提速优化前后耗时对比"
         case .autoOptReport: return "后台自动升级具体改动一句话说明"
-        case .weeklyMovers: return "全部 24 个 Skill 近 7 天周环比明细"
+        case .weeklyMovers: return "全部 \(data.skills.count) 个 Skill 近 7 天周环比明细"
         case .docUsage: return "各 Skill 参考文档实际阅读次数分布"
-        case .fullMatrix: return "全部 24 个 Skill 全景卡片矩阵（含闲置标记）"
+        case .fullMatrix: return "全部 \(data.skills.count) 个 Skill 全景卡片矩阵（含闲置标记）"
         }
     }
     private var drawerRows: [(String, String)] {
@@ -548,8 +548,8 @@ private struct PreviewSkillsInventorySection: View {
         case .inventoryOverview:
             let idleNames = data.skills.filter(\.isIdle).map(\.name).joined(separator: "、")
             return [
-                ("活跃使用中（21 个）", "team-lead、my-designer、m2-dispatcher 等"),
-                ("30 天 0 次调用闲置（3 个）", idleNames),
+                ("活跃使用中（\(data.skills.filter { !$0.isIdle }.count) 个）", "team-lead、my-designer、m2-dispatcher 等"),
+                ("30 天 0 次调用闲置（\(data.skills.filter(\.isIdle).count) 个）", idleNames),
                 ("近 30 天环比表现", "总调用 ▲ +31% · 返工率 ▼ -5.3%")
             ]
         case .callLeaderboard:
@@ -557,11 +557,12 @@ private struct PreviewSkillsInventorySection: View {
                 ("#\(idx + 1) \(skill.name) · \(skill.plainSummary)", "\(skill.calls30d) 次 · \(skill.lastUsedText) · \(skill.deltaText)")
             }
         case .categoryDaily:
+            let countOf: (String) -> Int = { cat in data.skills.filter { $0.category == cat }.count }
             return [
-                ("总控与编排（6 个 Skill）", "1,130 次 · 平均成功率 91.5% · ▲ +28%"),
-                ("工程与构建（8 个 Skill）", "749 次 · 平均成功率 89.0% · ▲ +24%"),
-                ("界面与设计（3 个 Skill）", "576 次 · 平均成功率 91.3% · ▲ +39%"),
-                ("数据与复盘（7 个 Skill）", "385 次 · 平均成功率 87.8% · ▲ +33%")
+                ("总控与编排（\(countOf("总控与编排")) 个 Skill）", "1,130 次 · 平均成功率 91.5% · ▲ +28%"),
+                ("工程与构建（\(countOf("工程与构建")) 个 Skill）", "749 次 · 平均成功率 89.0% · ▲ +24%"),
+                ("界面与设计（\(countOf("界面与设计")) 个 Skill）", "576 次 · 平均成功率 91.3% · ▲ +39%"),
+                ("数据与复盘（\(countOf("数据与复盘")) 个 Skill）", "385 次 · 平均成功率 87.8% · ▲ +33%")
             ]
         case .successEvolution:
             return data.skills.filter { !$0.isIdle }.map { skill in

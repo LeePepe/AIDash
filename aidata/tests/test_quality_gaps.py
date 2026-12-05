@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import sqlite3
 import time
+from datetime import datetime, timezone
 from threading import Thread
 
-from L5_apps.digest.quality_snapshot import build_behavior_snapshot, load_snapshot_from_warehouse
+from L5_apps.digest.quality_snapshot import (
+    build_behavior_snapshot,
+    load_snapshot_from_warehouse,
+)
 from quality_contracts import (
     ACTIVE_GAP_CAP_SEC,
     ACTIVE_SKILLS,
@@ -19,8 +22,7 @@ from quality_contracts import (
 )
 from quality_judge import FakeJudgeAdapter, build_request, normalize_verdict, run_judge
 
-
-NOW = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)  # noqa: UP017
 
 
 def _records():
@@ -70,10 +72,15 @@ def _records():
 
 
 def test_registry_is_explicit_and_aliases_do_not_change_denominator():
-    assert len(ACTIVE_SKILLS) == 26
+    assert len(ACTIVE_SKILLS) == 34
+    assert list(ACTIVE_SKILLS) == sorted(ACTIVE_SKILLS)
+    assert "agent-bootstrap" in ACTIVE_SKILLS
     assert "agent-retro" in ACTIVE_SKILLS
     assert "aidash-content" in ACTIVE_SKILLS
-    assert len(registry_rows()) == 26
+    assert "apple-qa-explorer" in ACTIVE_SKILLS
+    assert "grill-me" in ACTIVE_SKILLS
+    assert "grilling" in ACTIVE_SKILLS
+    assert len(registry_rows()) == 34
     records = _records()
     records.append({**records[0], "event_id": 4})
     normalized = normalize_behavior_records(records)
@@ -178,7 +185,7 @@ def test_assistant_only_invocation_is_not_eligible_or_satisfied():
 def test_behavior_snapshot_keeps_all_skills_and_missing_evidence_null():
     normalized = normalize_behavior_records(_records())
     snapshot = build_behavior_snapshot(normalized, now=NOW)
-    assert len(snapshot["skills"]) == 26
+    assert len(snapshot["skills"]) == 34
     team_lead = next(row for row in snapshot["skills"] if row["skill"] == "team-lead")
     idle = next(row for row in snapshot["skills"] if row["skill"] == "workflow-hub")
     assert team_lead["eligible"] is True
@@ -387,6 +394,7 @@ def test_judge_coverage_uses_explicit_eligible_population():
 
 def test_judge_cli_never_persists_fake_adapter_verdicts_into_clean_store(tmp_path, monkeypatch, capsys):
     import json
+
     import quality_judge
 
     normalized = normalize_behavior_records(_records())
