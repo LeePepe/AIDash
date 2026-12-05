@@ -9,12 +9,13 @@ import re
 import sqlite3
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import config
 from config import (
     HOME,
     LEARNING_QUEUE_PATH,
@@ -23,6 +24,8 @@ from config import (
     PROPOSALS_PATH,
 )
 
+from L5_apps.digest.auto_loopback_sync import run_auto_loopback_sync
+from L5_apps.digest.inbox import _is_gtt_blocker_item
 from L5_apps.digest.proposals import (
     Proposal,
     read_all_latest,
@@ -427,7 +430,7 @@ def _lookup_retro_proposal(
             *(str(x) for x in (rec.get("legacy_ids") or []) if x),
         }
         normalized_aliases = set(aliases)
-        for alias in list(aliases):
+        for alias in aliases:
             if alias:
                 normalized_aliases.add(alias.replace("://", "-").replace("/", "-"))
         if normalized_aliases & (candidates | {c.replace("://", "-").replace("/", "-") for c in candidates}):
@@ -782,10 +785,29 @@ def _handle_learning_event(
     return True
 
 
+def _gtt_job_action_ids(path: Path | None) -> set[str]:
+    latest: dict[str, dict] = {}
+    if path is not None:
+        try:
+            with path.open(encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(record, dict) and record.get("id"):
+                        latest[str(record["id"])] = record
+        except OSError:
+            pass
+    return {key for key, record in latest.items() if _is_gtt_blocker_item(key, str(record.get("ref") or ""), str(record.get("source") or ""), str(record.get("title") or ""))}
+
+
 def process_user_events(
     events: list[dict],
     *,
     proposals_path: Path | None = None,
+    job_actions_path: Path | None = None,
+    handoff_roots: Sequence[Path] | None = None,
     falcon_db_path: Path | None = None,
     attention_status_path: Path | None = None,
     local_todos_path: Path | None = None,
@@ -801,8 +823,15 @@ def process_user_events(
     auto_dispatch: bool = False,
     dispatch_runner: Callable[[Proposal, str | None], int] | None = None,
 ) -> dict:
-    """Apply latest-wins event reductions and return explicit bridge counts."""
+    """Reduce events; producer actions and handoff roots identify legacy blockers.
+
+    Host metadata defaults are disabled under pytest unless explicitly supplied.
+    """
     proposal_path = proposals_path or PROPOSALS_PATH
+    testing = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    actions_path = job_actions_path if job_actions_path is not None else (None if testing else HOME / "Library/Application Support/AIDash/jobs/aidata-digest/actions.jsonl")
+    gtt_action_ids = _gtt_job_action_ids(Path(actions_path).expanduser() if actions_path is not None else None)
+    roots = [Path(root).expanduser() for root in (handoff_roots if handoff_roots is not None else (() if testing else config.GTT_HANDOFF_ROOTS))]
     local_path = local_todos_path or LOCAL_TODOS_PATH
     local_provider = LocalTodoSyncProvider(local_todos_path=local_path)
     if (
@@ -877,6 +906,9 @@ def process_user_events(
         comment_body: str = "",
         existing_external_id: str | None = None,
     ) -> str | None:
+        if _is_gtt_blocker_item(proposal.id, proposal.ref, proposal.source, proposal.title):
+            result["ignored"] += 1
+            return None
         if proposal.id in promoted_ids:
             return None
         external_id: str | None = existing_external_id
@@ -1055,9 +1087,15 @@ def process_user_events(
             result["resolved"] += 1
 
     for event in events:
-        if str(event.get("action") or "").lower() != "star":
+        if str(event.get("action") or "").lower() not in {"star", "bookmark"}:
             continue
         ref = str(event.get("item_ref") or event.get("itemRef") or "").strip()
+        if _is_gtt_blocker_item(ref=ref, source=str(event.get("source") or ""), title=str(event.get("title") or "")):
+            result["ignored"] += 1
+            continue
+        if str(event.get("action") or "").lower() == "bookmark":
+            result["ignored"] += 1
+            continue
         if not ref:
             result["ignored"] += 1
         elif ref.startswith("learning-topic://"):
@@ -1079,6 +1117,9 @@ def process_user_events(
         elif ref.startswith(("proposal://", "retro://")):
             proposal = _lookup_retro_proposal(pending, ref, raw_records)
             if proposal is None:
+                result["ignored"] += 1
+                continue
+            if _is_gtt_blocker_item(proposal.id, proposal.ref, proposal.source, proposal.title):
                 result["ignored"] += 1
                 continue
             prop_ref = getattr(proposal, "ref", "") or ""
@@ -1208,6 +1249,24 @@ def process_user_events(
             )
         ):
             result["ignored"] += 1
+            continue
+
+        matched_gtt = _lookup_retro_proposal(all_proposals, action_id.removeprefix("item-"), raw_records)
+        slug = action_id.removeprefix("item-")
+        handoff_gtt = action_id.startswith("item-") and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", slug) and any(
+            not (root / slug).is_symlink() and any((root / slug / name).is_file() for name in ("ledger.md", "spec.md")) for root in roots
+        )
+        if action_id in gtt_action_ids or handoff_gtt or _is_gtt_blocker_item(action_id, str(event.get("ref") or ""), str(event.get("source") or responses.get("source") or ""), str(event.get("title") or "")) or (
+            matched_gtt is not None and _is_gtt_blocker_item(matched_gtt.id, matched_gtt.ref, matched_gtt.source, matched_gtt.title)
+        ):
+            processed_job_actions.update((dedup_key, decision_dedup_key, base_dedup_key))
+            _record_consumed(dedup_key)
+            if "promote" in decision_lower or decision_lower in {"done", "dismiss", "cancel", "canceled", "cancelled", "approve", "approve to todo", "确认", "confirm", "resolve", "mark done"}:
+                if attention_status_path and decision_lower in {"done", "确认", "confirm", "resolve", "mark done"}:
+                    _resolve_attention(attention_status_path, str(event.get("ref") or f"gtt://{action_id.removeprefix('gtt-blocker-')}"))
+                result["resolved"] += 1
+            else:
+                result["ignored"] += 1
             continue
 
         tia_match = _JOB_ACTION_TIA_RE.fullmatch(action_id)
@@ -2021,6 +2080,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cursor-path", type=Path, default=None)
     parser.add_argument("--mode", choices=("observe", "auto"), default="observe")
     parser.add_argument("--auto-dispatch", action="store_true")
+    parser.add_argument("--auto-loopback", action="store_true")
+    parser.add_argument("--harvest-jev", action="store_true")
+    parser.add_argument("--handoff-root", type=Path)
+    parser.add_argument("--roi-report", type=Path)
+    parser.add_argument("--sync-linear-done", action="store_true")
     parser.add_argument("--consume-learning", action="store_true")
     parser.add_argument("--retry-learning-blocked", action="store_true", help="Retry confirmed failures/unstarted expired leases, up to three attempts; never retry an unknown dispatch outcome.")
     args = parser.parse_args(argv)
@@ -2050,13 +2114,20 @@ def main(argv: list[str] | None = None) -> int:
         JOB_ACTION_CURSOR_PATH if (args.events_json or args.events_stdin) else None
     )
 
-    summary = process_user_events(
+    summary = {} if args.auto_loopback and not (args.events_json or args.events_stdin) else process_user_events(
         events,
         proposals_path=args.proposals_path,
         cursor_path=cursor_file,
         mode=args.mode,
         auto_dispatch=args.auto_dispatch,
     )
+    if args.auto_loopback:
+        summary["auto_loopback"] = run_auto_loopback_sync(
+            handoff_root=args.handoff_root, proposals_path=args.proposals_path,
+            roi_report_path=args.roi_report, harvest_jev=args.harvest_jev,
+            sync_linear_done=args.sync_linear_done,
+        )
+        summary["ok"] = True
 
     if args.export_job_actions:
         from L5_apps.digest.inbox import export_job_actions

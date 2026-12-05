@@ -616,6 +616,15 @@ _PRIORITY_TO_P = {
 }
 
 
+def _is_gtt_blocker_item(action_id: str = "", ref: str = "", source: str = "", title: str = "") -> bool:
+    return (
+        source.strip() == "GTT Blocker"
+        or ref.strip().lower().startswith(("gtt://", "gtt-blocker:"))
+        or action_id.strip().lower().startswith(("gtt-blocker-", "gtt-"))
+        or title.strip().startswith("GTT 阻塞")
+    )
+
+
 def _safe_action_id(raw: str, index: int) -> str:
     cleaned = _ACTION_ID_INVALID_RE.sub("-", str(raw or "").strip())
     cleaned = re.sub(r"\s+", "-", cleaned)[:120]
@@ -815,7 +824,13 @@ def build_job_actions(
     seen_ids: set[str] = set()
     for index, item in enumerate(source_items, start=1):
         ref = (item.ref or "").strip()
-        if ref.lower().startswith("linear://"):
+        source = _infer_action_source(item, ref)
+        is_gtt = _is_gtt_blocker_item(ref=ref, source=source, title=item.title)
+        if is_gtt and not ref.lower().startswith(("linear://", "local://")) and not _TIA_ISSUE_REF.fullmatch(ref):
+            goal_slug = re.sub(r"^(?:gtt://|gtt-blocker:|gtt-blocker-)", "", ref, flags=re.IGNORECASE).strip("/") or f"signal-{index}"
+            raw_id = f"gtt-blocker-{goal_slug}"
+            ref = f"gtt://{goal_slug}" if "://" not in ref else ref
+        elif ref.lower().startswith("linear://"):
             issue_ident = ref.split("://", 1)[1].upper()
             raw_id = f"linear-{issue_ident}"
             ref = f"linear://{issue_ident}"
@@ -855,8 +870,9 @@ def build_job_actions(
 
         title = _clean_action_title(item.title, action_id)
         status = _infer_action_status(item, ref)
-        source = _infer_action_source(item, ref)
-        domain = _infer_action_domain(item, ref, status, source)
+        source = "GTT Blocker" if is_gtt else _infer_action_source(item, ref)
+        status = "blocked" if is_gtt else status
+        domain = "blockers" if is_gtt else _infer_action_domain(item, ref, status, source)
         priority = _infer_action_priority(item.priority)
 
         prop_key = ref.removeprefix("proposal://") if ref.startswith("proposal://") else ref
@@ -867,7 +883,7 @@ def build_job_actions(
             or pending_by_id.get(f"skill-roi-{ref.removeprefix('skill-roi://').strip('/')}")
         )
         matched_record = latest_records_by_id.get(matched_prop.id, {}) if matched_prop else {}
-        if matched_prop and (matched_prop.topic_key or matched_prop.source == "Learning"):
+        if matched_prop and not is_gtt and (matched_prop.topic_key or matched_prop.source == "Learning"):
             source = "Learning"
             status = "blocked" if matched_prop.learning_state == "blocked" else "in_progress" if matched_prop.learning_state in {"approved", "exploring"} else status
             domain = "blockers" if status == "blocked" else "planned" if status == "in_progress" else "decisions"
@@ -896,6 +912,7 @@ def build_job_actions(
 
         if (
             sync_triage
+            and not _is_gtt_blocker_item(action_id=action_id, ref=ref, source=source, title=title)
             and active_provider is not None
             and active_provider.name == "linear"
             and active_provider.is_enabled()

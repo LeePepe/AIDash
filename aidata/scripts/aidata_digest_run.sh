@@ -296,6 +296,8 @@ if ! run_stage3_step python3 -m L5_apps.digest.skills_roi_snapshot --report "$RO
   echo "[aidata-digest]   ! skills-roi snapshot failed"
   STAGE3_RC=1
 fi
+run_stage3_step python3 -m L5_apps.digest.event_bridge --auto-loopback --harvest-jev --roi-report "$ROI_REPORT" >/dev/null \
+  || echo "[aidata-digest]   ! auto-loopback sync warning"
 run_stage3_step python3 -m L5_apps.digest.agent_efficiency_snapshot --output "$AGENT_EFFICIENCY_FILE" \
   || { echo "[aidata-digest]   ! agent-efficiency snapshot warning"; STAGE3_RC=1; }
 run_stage3_step python3 -m L5_apps.digest.work_status_snapshot --output "$WORK_STATUS_FILE" \
