@@ -160,6 +160,7 @@ STAGE3_RC=0
 STAGE3_STEP_TIMEOUT="${STAGE3_STEP_TIMEOUT:-180}"
 RETRO_ENGINE="${RETRO_ENGINE:-$HOME/Development/user-skills/skills/retro-loop/scripts/retro_story_engine.py}"
 AGENT_RETRO_SCRIPT="${AGENT_RETRO_SCRIPT:-$HOME/Development/user-skills/skills/agent-retro/scripts/agent_retro.py}"
+CAPABILITY_RADAR_SCRIPT="${CAPABILITY_RADAR_SCRIPT:-$HOME/Development/user-skills/skills/workflow-hub/scripts/capability_radar.py}"
 run_stage3_step() {
   if [ -n "$_TIMEOUT_BIN" ]; then
     "$_TIMEOUT_BIN" "$STAGE3_STEP_TIMEOUT" "$@"
@@ -291,6 +292,12 @@ else:
 else
   echo "[aidata-digest]   ! retro engine missing"
   STAGE3_RC=1
+fi
+if [ -f "$CAPABILITY_RADAR_SCRIPT" ]; then
+  run_stage3_step python3 "$CAPABILITY_RADAR_SCRIPT" --profile auto --write-state >/dev/null \
+    || echo "[aidata-digest]   ! capability-radar refresh warning"
+else
+  echo "[aidata-digest]   ! capability-radar refresh warning"
 fi
 if ! run_stage3_step python3 -m L5_apps.digest.skills_roi_snapshot --report "$ROI_REPORT" --output "$SKILLS_ROI_FILE" --producer-exit-code "$ROI_RC"; then
   echo "[aidata-digest]   ! skills-roi snapshot failed"

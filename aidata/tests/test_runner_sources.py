@@ -45,6 +45,8 @@ def _run_isolated_digest_chain(
     report=None,
     producer_exit_code=0,
     agent_retro_present=False,
+    capability_radar_present=True,
+    capability_radar_exit_code=0,
     advisory_exit_code=0,
     fail_query=None,
 ):
@@ -65,6 +67,14 @@ def _run_isolated_digest_chain(
         'fh.write(json.dumps({"step": "event_bridge", "argv": sys.argv[1:]}) + "\\n"); '
         'fh.close()\' "$@"\n'
         '  exit 0\n'
+        'fi\n'
+        'if [[ "$1" == "-m" && ( "$2" == "L5_apps.digest.skills_roi_snapshot" || "$2" == "L5_apps.digest.agent_efficiency_snapshot" || "$2" == "L5_apps.digest.work_status_snapshot" ) ]]; then\n'
+        + f'  {shlex.quote(sys.executable)} -c \'import json, os, sys; from pathlib import Path; '
+        'log = Path(os.environ["AIDASH_JOB_OUTPUT_DIR"]) / "stage-order.jsonl"; '
+        'log.parent.mkdir(parents=True, exist_ok=True); '
+        'fh = log.open("a", encoding="utf-8"); '
+        'fh.write(json.dumps({"step": sys.argv[2], "argv": sys.argv[1:]}) + "\\n"); '
+        'fh.close()\' "$@"\n'
         'fi\n'
         + f'exec {shlex.quote(sys.executable)} "$@"\n'
     )
@@ -121,6 +131,16 @@ def _run_isolated_digest_chain(
             'elif cmd == "horizon":\n'
             '    print(json.dumps({"schema": "agent-retro-horizon/v1", "ok": True, "observations": [{"metric": "HZN1_context_carry_tax", "layer": "horizon", "upstream_skill": "agent-retro", "count": 2, "fix_bucket": "post_fix", "evidence": ["s1: carry_byte_turns=80000"]}]}))\n'
         )
+    cr_script = root / "capability_radar_fixture.py"
+    if capability_radar_present:
+        cr_script.write_text(
+            'import json, os, sys\nfrom pathlib import Path\n'
+            'log = Path(os.environ["AIDASH_JOB_OUTPUT_DIR"]) / "stage-order.jsonl"\n'
+            'with log.open("a", encoding="utf-8") as fh:\n'
+            '    fh.write(json.dumps({"step": "capability_radar", "argv": sys.argv[1:]}) + "\\n")\n'
+            'raise SystemExit(int(os.environ.get("FIXTURE_CAPABILITY_RADAR_EXIT", "0")))\n',
+            encoding="utf-8",
+        )
     fixture = Path(__file__).parent / "fixtures" / "skills_roi_report.json"
     report_file = root / "producer-report.json"
     report_file.write_text(json.dumps(report) if report is not None else fixture.read_text())
@@ -151,8 +171,10 @@ def _run_isolated_digest_chain(
         **os.environ, "HOME": str(home), "AIDATA_HOME": str(root),
         "AIDASH_JOB_STATE_FILE": str(state), "AIDASH_JOB_OUTPUT_DIR": str(state.parent),
         "AIDASH_ICLOUD_SYNC_DIR": str(tmp_path / "icloud"),
-        "RETRO_ENGINE": str(engine), "AGENT_RETRO_SCRIPT": str(ar_script), "DIGEST_VAULT_SCRIPT": str(vault),
+        "RETRO_ENGINE": str(engine), "AGENT_RETRO_SCRIPT": str(ar_script),
+        "CAPABILITY_RADAR_SCRIPT": str(cr_script), "DIGEST_VAULT_SCRIPT": str(vault),
         "FIXTURE_REPORT": str(report_file), "FIXTURE_PRODUCER_EXIT": str(producer_exit_code),
+        "FIXTURE_CAPABILITY_RADAR_EXIT": str(capability_radar_exit_code),
         "FIXTURE_ADVISORY_EXIT": str(advisory_exit_code),
         "FIXTURE_FAIL_QUERY": str(fail_query or ""),
         "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
@@ -200,18 +222,21 @@ def test_digest_runner_wires_agent_retro_collect_horizon_and_merge_before_snapsh
     runner_text = RUNNER.read_text(encoding="utf-8")
     ar_pos = runner_text.find("adapters.agent_retro")
     sw_pos = runner_text.find("adapters.session_work")
+    cr_pos = runner_text.find('"$CAPABILITY_RADAR_SCRIPT" --profile auto --write-state')
     roi_snap_pos = runner_text.find("L5_apps.digest.skills_roi_snapshot")
     loopback_pos = runner_text.find("L5_apps.digest.event_bridge --auto-loopback --harvest-jev")
     eff_snap_pos = runner_text.find("L5_apps.digest.agent_efficiency_snapshot")
     ws_snap_pos = runner_text.find("L5_apps.digest.work_status_snapshot")
     assert ar_pos != -1, "aidata_digest_run.sh must invoke adapters.agent_retro"
     assert sw_pos != -1, "aidata_digest_run.sh must invoke adapters.session_work"
+    assert cr_pos != -1, "aidata_digest_run.sh must invoke CAPABILITY_RADAR_SCRIPT --profile auto --write-state"
     assert loopback_pos != -1, "aidata_digest_run.sh must invoke L5_apps.digest.event_bridge --auto-loopback --harvest-jev"
     assert ws_snap_pos != -1, "aidata_digest_run.sh must invoke L5_apps.digest.work_status_snapshot"
-    assert ar_pos < sw_pos < roi_snap_pos < loopback_pos < eff_snap_pos < ws_snap_pos
+    assert ar_pos < sw_pos < cr_pos < roi_snap_pos < loopback_pos < eff_snap_pos < ws_snap_pos
 
     proc, _, state, job_dir = _run_isolated_digest_chain(tmp_path, agent_retro_present=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "[aidata-digest]   ! capability-radar refresh warning" not in proc.stdout
     assert state["stages"][2]["status"] == "ok"
     assert not list(job_dir.glob(".agent-retro-*"))
 
@@ -227,11 +252,21 @@ def test_digest_runner_wires_agent_retro_collect_horizon_and_merge_before_snapsh
         i for i, item in enumerate(steps)
         if i > sw_adapter_idx and item["step"] == "cli" and item["argv"] == ["merge"]
     )
+    cr_idx = next(i for i, item in enumerate(steps) if item["step"] == "capability_radar")
+    roi_snap_idx = next(
+        i for i, item in enumerate(steps) if item["step"] == "L5_apps.digest.skills_roi_snapshot"
+    )
     auto_loopback_idx = next(
         i for i, item in enumerate(steps)
         if item["step"] == "event_bridge"
         and "--auto-loopback" in item["argv"]
         and "--harvest-jev" in item["argv"]
+    )
+    eff_snap_idx = next(
+        i for i, item in enumerate(steps) if item["step"] == "L5_apps.digest.agent_efficiency_snapshot"
+    )
+    ws_snap_idx = next(
+        i for i, item in enumerate(steps) if item["step"] == "L5_apps.digest.work_status_snapshot"
     )
     consume_learning_idx = next(
         i for i, item in enumerate(steps)
@@ -247,12 +282,49 @@ def test_digest_runner_wires_agent_retro_collect_horizon_and_merge_before_snapsh
         < adapter_idx
         < sw_adapter_idx
         < post_sw_merge_idx
+        < cr_idx
+        < roi_snap_idx
         < auto_loopback_idx
+        < eff_snap_idx
+        < ws_snap_idx
         < consume_learning_idx
         < digest_idx
     )
+    assert steps[cr_idx]["argv"] == ["--profile", "auto", "--write-state"]
     assert "--roi-report" in steps[auto_loopback_idx]["argv"]
     assert steps[adapter_idx]["observations"] == 2
+
+
+def test_digest_runner_capability_radar_refresh_warns_and_fails_open(tmp_path):
+    for slug, kwargs, expect_invoked in (
+        ("nonzero_exit", {"capability_radar_present": True, "capability_radar_exit_code": 1}, True),
+        ("missing_script", {"capability_radar_present": False}, False),
+    ):
+        sub_dir = tmp_path / slug
+        sub_dir.mkdir()
+        proc, snapshot, state, job_dir = _run_isolated_digest_chain(sub_dir, **kwargs)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "[aidata-digest]   ! capability-radar refresh warning" in proc.stdout
+        assert snapshot["coverage_status"] == "healthy"
+        assert (job_dir / "skills-roi.json").is_file()
+        assert (job_dir / "work-status.json").is_file()
+        work_status = json.loads((job_dir / "work-status.json").read_text(encoding="utf-8"))
+        assert work_status["contract"] == "aidash-work-status/v1"
+        assert state["status"] == "idle"
+        assert state["lastResult"] == "success"
+        assert state["lastExitCode"] == 0
+        assert state["stages"][2]["id"] == "retro_roi"
+        assert state["stages"][2]["status"] == "ok"
+        steps = [
+            json.loads(line)
+            for line in (job_dir / "stage-order.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        cr_steps = [item for item in steps if item["step"] == "capability_radar"]
+        if expect_invoked:
+            assert len(cr_steps) == 1
+            assert cr_steps[0]["argv"] == ["--profile", "auto", "--write-state"]
+        else:
+            assert cr_steps == []
 
 
 def test_digest_runner_optional_telemetry_timeout_skips_without_failing_overall_state(tmp_path):
