@@ -9,12 +9,13 @@ import re
 import sqlite3
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import config
 from config import (
     HOME,
     LEARNING_QUEUE_PATH,
@@ -784,10 +785,29 @@ def _handle_learning_event(
     return True
 
 
+def _gtt_job_action_ids(path: Path | None) -> set[str]:
+    latest: dict[str, dict] = {}
+    if path is not None:
+        try:
+            with path.open(encoding="utf-8") as handle:
+                for line in handle:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(record, dict) and record.get("id"):
+                        latest[str(record["id"])] = record
+        except OSError:
+            pass
+    return {key for key, record in latest.items() if _is_gtt_blocker_item(key, str(record.get("ref") or ""), str(record.get("source") or ""), str(record.get("title") or ""))}
+
+
 def process_user_events(
     events: list[dict],
     *,
     proposals_path: Path | None = None,
+    job_actions_path: Path | None = None,
+    handoff_roots: Sequence[Path] | None = None,
     falcon_db_path: Path | None = None,
     attention_status_path: Path | None = None,
     local_todos_path: Path | None = None,
@@ -803,8 +823,15 @@ def process_user_events(
     auto_dispatch: bool = False,
     dispatch_runner: Callable[[Proposal, str | None], int] | None = None,
 ) -> dict:
-    """Apply latest-wins event reductions and return explicit bridge counts."""
+    """Reduce events; producer actions and handoff roots identify legacy blockers.
+
+    Host metadata defaults are disabled under pytest unless explicitly supplied.
+    """
     proposal_path = proposals_path or PROPOSALS_PATH
+    testing = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    actions_path = job_actions_path if job_actions_path is not None else (None if testing else HOME / "Library/Application Support/AIDash/jobs/aidata-digest/actions.jsonl")
+    gtt_action_ids = _gtt_job_action_ids(Path(actions_path).expanduser() if actions_path is not None else None)
+    roots = [Path(root).expanduser() for root in (handoff_roots if handoff_roots is not None else (() if testing else config.GTT_HANDOFF_ROOTS))]
     local_path = local_todos_path or LOCAL_TODOS_PATH
     local_provider = LocalTodoSyncProvider(local_todos_path=local_path)
     if (
@@ -1225,7 +1252,11 @@ def process_user_events(
             continue
 
         matched_gtt = _lookup_retro_proposal(all_proposals, action_id.removeprefix("item-"), raw_records)
-        if _is_gtt_blocker_item(action_id, str(event.get("ref") or ""), str(event.get("source") or responses.get("source") or ""), str(event.get("title") or "")) or (
+        slug = action_id.removeprefix("item-")
+        handoff_gtt = action_id.startswith("item-") and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", slug) and any(
+            not (root / slug).is_symlink() and any((root / slug / name).is_file() for name in ("ledger.md", "spec.md")) for root in roots
+        )
+        if action_id in gtt_action_ids or handoff_gtt or _is_gtt_blocker_item(action_id, str(event.get("ref") or ""), str(event.get("source") or responses.get("source") or ""), str(event.get("title") or "")) or (
             matched_gtt is not None and _is_gtt_blocker_item(matched_gtt.id, matched_gtt.ref, matched_gtt.source, matched_gtt.title)
         ):
             processed_job_actions.update((dedup_key, decision_dedup_key, base_dedup_key))

@@ -256,3 +256,96 @@ def test_default_config_paths_stay_hermetic(tmp_path, monkeypatch):
     result = loopback.run_auto_loopback_sync()
     assert result["ok"] and (tmp_path / "auto_loopback_watermark.json").is_file()
     run.assert_not_called()
+
+
+def _legacy_wire_receipt():
+    return {"id": "legacy-receipt", "action": "acknowledgeJobAction", "cardType": "scheduledPulse",
+            "cardId": "scheduled-pulse/aidata-digest", "timestamp": "2026-12-05T00:00:00Z", "revision": 1,
+            "itemRef": 'aidata-digest:item-goal-x|[{"controlID":"decision","value":"Approve"}]'}
+
+
+@pytest.mark.parametrize("backing", ["actions", "ledger", "spec"])
+def test_metadata_free_legacy_wire_blocker_never_promotes(tmp_path, provider, backing):
+    actions = tmp_path / "actions.jsonl"
+    root = tmp_path / "handoff"
+    if backing == "actions":
+        actions.write_text('malformed line\n' + json.dumps({"id": "item-goal-x", "source": "GTT Blocker",
+                                                         "title": "GTT 阻塞：goal-x（2 项阻塞）", "ref": "goal-x"}) + '\n')
+    else:
+        (root / "goal-x").mkdir(parents=True)
+        (root / "goal-x" / f"{backing}.md").write_text("# Existing goal\n")
+    path, cursor = tmp_path / "proposals.jsonl", tmp_path / "cursor.json"
+    event = _legacy_wire_receipt()
+    result = event_bridge.process_user_events([event], proposals_path=path, provider=provider,
+                                             cursor_path=cursor, job_actions_path=actions, handoff_roots=[root])
+    assert result["resolved"] == 1 and result["promoted"] == result["errors"] == 0
+    provider.promote_proposal.assert_not_called()
+    provider.sync_status.assert_not_called()
+    assert not path.exists()
+    assert "legacy-receipt" in json.loads(cursor.read_text())["consumed"][0]
+    replay = event_bridge.process_user_events([event], proposals_path=path, provider=provider,
+                                             cursor_path=cursor, job_actions_path=actions, handoff_roots=[root])
+    assert replay["ignored"] == 1 and replay["resolved"] == 0
+
+
+def test_legacy_wire_lookup_defaults_do_not_read_host_state(tmp_path, provider, monkeypatch):
+    root = tmp_path / "handoff"
+    _goal(root)
+    actions = tmp_path / "Library/Application Support/AIDash/jobs/aidata-digest/actions.jsonl"
+    actions.parent.mkdir(parents=True)
+    actions.write_text(json.dumps({"id": "item-goal-x", "source": "GTT Blocker"}) + '\n')
+    monkeypatch.setattr(event_bridge, "HOME", tmp_path)
+    monkeypatch.setattr(event_bridge.config, "GTT_HANDOFF_ROOTS", [root])
+    result = event_bridge.process_user_events([_legacy_wire_receipt()], proposals_path=tmp_path / "proposals.jsonl", provider=provider)
+    assert result["promoted"] == 1 and result["resolved"] == 0
+    provider.promote_proposal.assert_called_once()
+
+
+def test_large_roi_report_and_tail_goal_completion(tmp_path, monkeypatch):
+    goal = _goal(tmp_path / "handoff", evidence="commit=abcdef1")
+    ledger = goal / "ledger.md"
+    text = ledger.read_text()
+    text = text.replace("## Events\n", "## Events\n" + "- 2026-12-05T00:00:00Z | EVT=PROGRESS | Long-running goal evidence\n" * 1500)
+    ledger.write_text(text)
+    assert ledger.stat().st_size > 70 * 1024
+    path = tmp_path / "proposals.jsonl"
+    _proposal(path)
+    roi = {"padding": "large report data " * 220_000,
+           "low_roi_proposals": [{"skill": "fixture", "consecutive_breaches": 2}]}
+    report, contract, queue = tmp_path / "skills-roi.json", tmp_path / "contract.py", tmp_path / "evolution.jsonl"
+    report.write_text(json.dumps({"diagnostics": roi}))
+    assert report.stat().st_size > 100 * 1024
+    contract.touch()
+
+    def run(argv, **kwargs):
+        assert "enqueue-evolution" in argv
+        unwrapped = Path(argv[argv.index("--from-roi-report") + 1])
+        assert json.loads(unwrapped.read_text()) == roi
+        output = Path(argv[argv.index("--queue-path") + 1])
+        output.write_text(json.dumps(roi["low_roi_proposals"][0]) + '\n')
+        return SimpleNamespace(returncode=0, stdout='{"ok": true, "enqueued_count": 1}')
+
+    runner = Mock(side_effect=run)
+    monkeypatch.setattr(loopback.subprocess, "run", runner)
+    result = loopback.run_auto_loopback_sync(handoff_root=tmp_path / "handoff", proposals_path=path,
+                                           watermark_path=tmp_path / "state/watermark.json", roi_report_path=report,
+                                           story_pool_script=tmp_path / "missing-story.py", skill_contract_script=contract,
+                                           evolution_queue_path=queue)
+    assert result["goals_completed_verified"] == result["proposals_resolved"] == 1
+    assert read_latest_records(path)["goal-x"]["status"] == "resolved"
+    assert result["skill_evolution"]["enqueued_count"] == 1
+    assert json.loads(queue.read_text())["skill"] == "fixture"
+    assert not any("unreadable" in warning for warning in result["warnings"])
+    runner.assert_called_once()
+
+
+def test_oversized_ledger_is_rejected_not_partially_verified(tmp_path):
+    goal = _goal(tmp_path / "handoff")
+    with (goal / "ledger.md").open("a") as handle:
+        handle.write("- More evidence\n" * 80_000)
+        handle.write("- 2026-12-05T01:00:00Z | EVT=GOAL_CANCELLED | cancelled\n")
+    _proposal(tmp_path / "proposals.jsonl")
+    result = _pulse(tmp_path)
+    assert result["goals_completed_verified"] == result["proposals_resolved"] == 0
+    assert any("completion evidence unreadable" in warning for warning in result["warnings"])
+    assert read_latest_records(tmp_path / "proposals.jsonl")["goal-x"]["status"] == "pending"

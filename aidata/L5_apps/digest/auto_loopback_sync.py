@@ -40,11 +40,15 @@ _ANCHOR = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?(?:Commit(?:\s+SHA)?|Merged\s+PR
 _TIA = re.compile(r"\bTIA-\d+\b", re.IGNORECASE)
 
 
-def _read(path: Path) -> str:
+def _read(path: Path, limit: int = 1_048_576) -> str:
+    """Read complete bounded evidence; reject overflow rather than trust a prefix."""
     if path.is_symlink() or not path.is_file():
         return ""
     with path.open(encoding="utf-8") as handle:
-        return handle.read(65536)
+        text = handle.read(limit + 1)
+    if len(text) > limit:
+        raise ValueError(f"{path.name}: input exceeds read limit")
+    return text
 
 
 def _has_proof(text: str) -> bool:
@@ -73,7 +77,7 @@ def _verified_goal(goal: Path) -> tuple[str, set[str]] | None:
     if any(len(row) > status_col and row[status_col] in _TASK_ACTIVE for row in rows):
         return None
     queue_path = goal / "queue.json"
-    queue_text = _read(queue_path)
+    queue_text = _read(queue_path, limit=16_777_216)
     if queue_path.exists() and not queue_text:
         return None
     if queue_text:
@@ -155,7 +159,7 @@ def _close_goals(root: Path, proposals: Path, watermark: Path, provider: TodoSyn
     os.chmod(watermark.parent, 0o700)
     with jsonl_lock(watermark):
         os.chmod(watermark.with_suffix(watermark.suffix + ".lock"), 0o600)
-        saved = json.loads(_read(watermark) or "{}")
+        saved = json.loads(_read(watermark, limit=16_777_216) or "{}")
         completed = saved.setdefault("completed_goals", {})
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")  # noqa: UP017
         with jsonl_lock(proposals):
@@ -241,7 +245,7 @@ def run_auto_loopback_sync(
         staging = watermark.parent / f".roi-loopback-{uuid4().hex}.json"
         try:
             report_path = Path(report).expanduser()
-            doc = json.loads(_read(report_path) or "{}")
+            doc = json.loads(_read(report_path, limit=16_777_216) or "{}")
             if isinstance(doc, dict) and isinstance(doc.get("diagnostics"), dict) and not any(key in doc for key in ("low_roi_proposals", "skills")):
                 doc = doc["diagnostics"]
                 _private_write(staging, doc)
