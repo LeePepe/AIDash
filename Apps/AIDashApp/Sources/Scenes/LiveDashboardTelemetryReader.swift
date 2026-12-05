@@ -2380,8 +2380,10 @@ public struct CapabilityBareChatHotspot: Codable, Sendable, Equatable, Identifia
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let rawTok = (try? container.decodeIfPresent(UInt64.self, forKey: .totalTokens))
-            ?? (try? container.decodeIfPresent(Int64.self, forKey: .totalTokens)).flatMap({ $0 >= 0 ? UInt64($0) : nil })
+        let decodedUInt = try? container.decodeIfPresent(UInt64.self, forKey: .totalTokens)
+        let decodedInt = try? container.decodeIfPresent(Int64.self, forKey: .totalTokens)
+        let fallbackUInt: UInt64? = if let decodedInt, decodedInt >= 0 { UInt64(decodedInt) } else { nil }
+        let rawTok = decodedUInt ?? fallbackUInt
         self.init(
             bucketID: try? container.decodeIfPresent(String.self, forKey: .bucketID),
             bucketKind: try? container.decodeIfPresent(String.self, forKey: .bucketKind),
@@ -2502,31 +2504,40 @@ public struct CapabilityBareChatSummary: Codable, Sendable, Equatable {
         let rawConfirmedObj = try? container.decodeIfPresent(RawConfirmedBareSessions.self, forKey: .confirmedBareSessions)
         let rawConfirmedInt = try? container.decodeIfPresent(Int.self, forKey: .confirmedBareSessions)
         let rawUnattr = try? container.decodeIfPresent(RawUnattributedTelemetry.self, forKey: .unattributedTelemetry)
-        let rawTok = (try? container.decodeIfPresent(UInt64.self, forKey: .confirmedBareTokens))
-            ?? (try? container.decodeIfPresent(Int64.self, forKey: .confirmedBareTokens)).flatMap({ $0 >= 0 ? UInt64($0) : nil })
-            ?? rawConfirmedObj?.totalTokens
+        let decodedUInt = try? container.decodeIfPresent(UInt64.self, forKey: .confirmedBareTokens)
+        let decodedInt = try? container.decodeIfPresent(Int64.self, forKey: .confirmedBareTokens)
+        let fallbackUInt: UInt64? = if let decodedInt, decodedInt >= 0 { UInt64(decodedInt) } else { nil }
+        let rawTok = decodedUInt ?? fallbackUInt ?? rawConfirmedObj?.totalTokens
+        let mSessions = (try? container.decodeIfPresent(Int.self, forKey: .measuredSessions))
+            ?? rawConfirmedObj?.measuredSessionsInWindow
+        let bTurns = (try? container.decodeIfPresent(Int.self, forKey: .confirmedBareTurns))
+            ?? rawConfirmedObj?.turnCount
+        let mFiltered = (try? container.decodeIfPresent(Int.self, forKey: .multicaBoilerplateFiltered))
+            ?? rawConfirmedObj?.multicaBoilerplateFiltered
+        let uTurns = (try? container.decodeIfPresent(Int.self, forKey: .unattributedTurns))
+            ?? rawUnattr?.unattributedTurnCount
+        let uSessions = (try? container.decodeIfPresent(Int.self, forKey: .unattributedSessions))
+            ?? rawUnattr?.unattributedSessionCount
+        let uRequests = (try? container.decodeIfPresent(Int.self, forKey: .unattributedRequests))
+            ?? rawUnattr?.unattributedRequestCount
+        let isoNote = (try? container.decodeIfPresent(String.self, forKey: .isolationNote))
+            ?? Self.defaultIsolationNote
+        let spots = (try? container.decodeIfPresent([CapabilityBareChatHotspot].self, forKey: .hotspots)) ?? []
         self.init(
             status: resolvedStatus,
             windowDays: (try? container.decodeIfPresent(Int.self, forKey: .windowDays)) ?? 30,
             windowStart: try? container.decodeIfPresent(String.self, forKey: .windowStart),
             windowEnd: try? container.decodeIfPresent(String.self, forKey: .windowEnd),
-            measuredSessions: (try? container.decodeIfPresent(Int.self, forKey: .measuredSessions))
-                ?? rawConfirmedObj?.measuredSessionsInWindow,
+            measuredSessions: mSessions,
             confirmedBareSessions: rawConfirmedInt ?? rawConfirmedObj?.sessionCount,
-            confirmedBareTurns: (try? container.decodeIfPresent(Int.self, forKey: .confirmedBareTurns))
-                ?? rawConfirmedObj?.turnCount,
+            confirmedBareTurns: bTurns,
             confirmedBareTokens: rawTok,
-            multicaBoilerplateFiltered: (try? container.decodeIfPresent(Int.self, forKey: .multicaBoilerplateFiltered))
-                ?? rawConfirmedObj?.multicaBoilerplateFiltered,
-            unattributedTurns: (try? container.decodeIfPresent(Int.self, forKey: .unattributedTurns))
-                ?? rawUnattr?.unattributedTurnCount,
-            unattributedSessions: (try? container.decodeIfPresent(Int.self, forKey: .unattributedSessions))
-                ?? rawUnattr?.unattributedSessionCount,
-            unattributedRequests: (try? container.decodeIfPresent(Int.self, forKey: .unattributedRequests))
-                ?? rawUnattr?.unattributedRequestCount,
-            isolationNote: (try? container.decodeIfPresent(String.self, forKey: .isolationNote))
-                ?? Self.defaultIsolationNote,
-            hotspots: (try? container.decodeIfPresent([CapabilityBareChatHotspot].self, forKey: .hotspots)) ?? []
+            multicaBoilerplateFiltered: mFiltered,
+            unattributedTurns: uTurns,
+            unattributedSessions: uSessions,
+            unattributedRequests: uRequests,
+            isolationNote: isoNote,
+            hotspots: spots
         )
     }
 
