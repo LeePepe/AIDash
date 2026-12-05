@@ -23,6 +23,8 @@ from config import (
     PROPOSALS_PATH,
 )
 
+from L5_apps.digest.auto_loopback_sync import run_auto_loopback_sync
+from L5_apps.digest.inbox import _is_gtt_blocker_item
 from L5_apps.digest.proposals import (
     Proposal,
     read_all_latest,
@@ -427,7 +429,7 @@ def _lookup_retro_proposal(
             *(str(x) for x in (rec.get("legacy_ids") or []) if x),
         }
         normalized_aliases = set(aliases)
-        for alias in list(aliases):
+        for alias in aliases:
             if alias:
                 normalized_aliases.add(alias.replace("://", "-").replace("/", "-"))
         if normalized_aliases & (candidates | {c.replace("://", "-").replace("/", "-") for c in candidates}):
@@ -877,6 +879,9 @@ def process_user_events(
         comment_body: str = "",
         existing_external_id: str | None = None,
     ) -> str | None:
+        if _is_gtt_blocker_item(proposal.id, proposal.ref, proposal.source, proposal.title):
+            result["ignored"] += 1
+            return None
         if proposal.id in promoted_ids:
             return None
         external_id: str | None = existing_external_id
@@ -1055,9 +1060,15 @@ def process_user_events(
             result["resolved"] += 1
 
     for event in events:
-        if str(event.get("action") or "").lower() != "star":
+        if str(event.get("action") or "").lower() not in {"star", "bookmark"}:
             continue
         ref = str(event.get("item_ref") or event.get("itemRef") or "").strip()
+        if _is_gtt_blocker_item(ref=ref, source=str(event.get("source") or ""), title=str(event.get("title") or "")):
+            result["ignored"] += 1
+            continue
+        if str(event.get("action") or "").lower() == "bookmark":
+            result["ignored"] += 1
+            continue
         if not ref:
             result["ignored"] += 1
         elif ref.startswith("learning-topic://"):
@@ -1079,6 +1090,9 @@ def process_user_events(
         elif ref.startswith(("proposal://", "retro://")):
             proposal = _lookup_retro_proposal(pending, ref, raw_records)
             if proposal is None:
+                result["ignored"] += 1
+                continue
+            if _is_gtt_blocker_item(proposal.id, proposal.ref, proposal.source, proposal.title):
                 result["ignored"] += 1
                 continue
             prop_ref = getattr(proposal, "ref", "") or ""
@@ -1208,6 +1222,20 @@ def process_user_events(
             )
         ):
             result["ignored"] += 1
+            continue
+
+        matched_gtt = _lookup_retro_proposal(all_proposals, action_id.removeprefix("item-"), raw_records)
+        if _is_gtt_blocker_item(action_id, str(event.get("ref") or ""), str(event.get("source") or responses.get("source") or ""), str(event.get("title") or "")) or (
+            matched_gtt is not None and _is_gtt_blocker_item(matched_gtt.id, matched_gtt.ref, matched_gtt.source, matched_gtt.title)
+        ):
+            processed_job_actions.update((dedup_key, decision_dedup_key, base_dedup_key))
+            _record_consumed(dedup_key)
+            if "promote" in decision_lower or decision_lower in {"done", "dismiss", "cancel", "canceled", "cancelled", "approve", "approve to todo", "确认", "confirm", "resolve", "mark done"}:
+                if attention_status_path and decision_lower in {"done", "确认", "confirm", "resolve", "mark done"}:
+                    _resolve_attention(attention_status_path, str(event.get("ref") or f"gtt://{action_id.removeprefix('gtt-blocker-')}"))
+                result["resolved"] += 1
+            else:
+                result["ignored"] += 1
             continue
 
         tia_match = _JOB_ACTION_TIA_RE.fullmatch(action_id)
@@ -2021,6 +2049,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cursor-path", type=Path, default=None)
     parser.add_argument("--mode", choices=("observe", "auto"), default="observe")
     parser.add_argument("--auto-dispatch", action="store_true")
+    parser.add_argument("--auto-loopback", action="store_true")
+    parser.add_argument("--harvest-jev", action="store_true")
+    parser.add_argument("--handoff-root", type=Path)
+    parser.add_argument("--roi-report", type=Path)
+    parser.add_argument("--sync-linear-done", action="store_true")
     parser.add_argument("--consume-learning", action="store_true")
     parser.add_argument("--retry-learning-blocked", action="store_true", help="Retry confirmed failures/unstarted expired leases, up to three attempts; never retry an unknown dispatch outcome.")
     args = parser.parse_args(argv)
@@ -2050,13 +2083,20 @@ def main(argv: list[str] | None = None) -> int:
         JOB_ACTION_CURSOR_PATH if (args.events_json or args.events_stdin) else None
     )
 
-    summary = process_user_events(
+    summary = {} if args.auto_loopback and not (args.events_json or args.events_stdin) else process_user_events(
         events,
         proposals_path=args.proposals_path,
         cursor_path=cursor_file,
         mode=args.mode,
         auto_dispatch=args.auto_dispatch,
     )
+    if args.auto_loopback:
+        summary["auto_loopback"] = run_auto_loopback_sync(
+            handoff_root=args.handoff_root, proposals_path=args.proposals_path,
+            roi_report_path=args.roi_report, harvest_jev=args.harvest_jev,
+            sync_linear_done=args.sync_linear_done,
+        )
+        summary["ok"] = True
 
     if args.export_job_actions:
         from L5_apps.digest.inbox import export_job_actions
