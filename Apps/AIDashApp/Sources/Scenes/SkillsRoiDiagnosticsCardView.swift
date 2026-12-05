@@ -399,7 +399,10 @@
                 }
             }
 
-            if let radar = report.capabilityRadar ?? summary?.capabilityRadar {
+            if let radar = LiveDashboardTelemetryReader.resolvePreferredCapabilityRadar([
+                summary?.capabilityRadar,
+                report.capabilityRadar,
+            ]) {
                 capabilityRadarOverviewStrip(radar)
             }
 

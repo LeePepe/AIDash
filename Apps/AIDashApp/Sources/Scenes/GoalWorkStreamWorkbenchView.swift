@@ -1365,7 +1365,10 @@ public struct GoalWorkStreamWorkbenchView: View {
             if isLoading || snap.coverageStatus == "partial" {
                 partialOrLoadingStrip(snap)
             }
-            if let radar = snap.capabilityRadar ?? summary?.capabilityRadar {
+            if let radar = LiveDashboardTelemetryReader.resolvePreferredCapabilityRadar([
+                summary?.capabilityRadar,
+                snap.capabilityRadar,
+            ]) {
                 workflowCapabilityReadinessStrip(radar)
             }
             topDualTrackConvergenceHeader(snap)

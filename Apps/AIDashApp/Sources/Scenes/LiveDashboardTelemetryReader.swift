@@ -5727,16 +5727,44 @@ extension LiveDashboardTelemetryReader {
         populateWarehouseReviewSummary(&summary, whURL: whURL)
         summary.skillsROI = loadSkillsRoiSnapshot(homeURL: home)
         let directRadar = loadCapabilityRadarSnapshot(homeURL: home)
-        let radarCandidates = [
+        summary.capabilityRadar = resolvePreferredCapabilityRadar([
             summary.workStatus?.capabilityRadar,
             summary.skillsROI?.capabilityRadar,
             directRadar,
-        ]
-        summary.capabilityRadar = radarCandidates.compactMap { $0 }.first(where: \.isAvailable)
-            ?? radarCandidates.compactMap { $0 }.first
+        ])
         DashboardTelemetryMainActorCache.cachedLiveEfficiencyKey = cacheKey
         DashboardTelemetryMainActorCache.cachedLiveEfficiencySummary = summary
         return summary
+    }
+
+    nonisolated public static func resolvePreferredCapabilityRadar(
+        _ candidates: [CapabilityRadarSnapshot?]
+    ) -> CapabilityRadarSnapshot? {
+        let compact = candidates.compactMap { $0 }
+        guard !compact.isEmpty else { return nil }
+        func pickFreshest(withStatus targetStatus: String) -> CapabilityRadarSnapshot? {
+            let matching = compact.filter { $0.status == targetStatus }
+            guard var best = matching.first else { return nil }
+            var bestDate = parseISO8601Date(best.generatedAt ?? best.asOf ?? "")
+            for candidate in matching.dropFirst() {
+                guard let candidateDate = parseISO8601Date(candidate.generatedAt ?? candidate.asOf ?? "") else {
+                    continue
+                }
+                if let currentBestDate = bestDate {
+                    if candidateDate > currentBestDate {
+                        best = candidate
+                        bestDate = candidateDate
+                    }
+                } else {
+                    best = candidate
+                    bestDate = candidateDate
+                }
+            }
+            return best
+        }
+        return pickFreshest(withStatus: "observed")
+            ?? pickFreshest(withStatus: "stale")
+            ?? compact.first
     }
 
     @MainActor

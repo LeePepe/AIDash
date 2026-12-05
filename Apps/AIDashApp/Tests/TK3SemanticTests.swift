@@ -2231,7 +2231,123 @@ struct TK3SnapshotRenderTests {
             #expect(!combinedUnavailGoalText.contains("0/0"))
             #expect(forbiddenCodeRegex.matches(in: combinedUnavailGoalText, range: NSRange(combinedUnavailGoalText.startIndex..<combinedUnavailGoalText.endIndex, in: combinedUnavailGoalText)).isEmpty)
             #expect(forbiddenCLIWordRegex.matches(in: combinedUnavailGoalText, range: NSRange(combinedUnavailGoalText.startIndex..<combinedUnavailGoalText.endIndex, in: combinedUnavailGoalText)).isEmpty)
+
+            // Fallback regression: when embedded report/snap capability_radar is "unavailable",
+            // workbenches MUST prefer summary.capabilityRadar ("observed") instead of discarding it!
+            let fallbackSkillsSummary = LiveDashboardTelemetryReader.LiveEfficiencySummary(
+                skillsROI: unavailableSkillsReport,
+                capabilityRadar: normalizedSnap
+            )
+            let fallbackSkillsRecorder = DashboardGeometryRecorder()
+            _ = hostAndCollectText(
+                SkillsRoiDiagnosticsCardView(summary: fallbackSkillsSummary)
+                    .frame(width: 1040, alignment: .topLeading)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.dashboardGeometryRecorder, fallbackSkillsRecorder)
+                    .coordinateSpace(name: "cap-skills-fb-\(suffix)"),
+                appearance: appearance
+            )
+            #expect(fallbackSkillsRecorder.samples.contains { $0.id == "skills-capability-radar-strip" })
+            #expect(!fallbackSkillsRecorder.samples.contains { $0.id == "skills-capability-radar-unavailable" })
+
+            let fallbackGoalSummary = LiveDashboardTelemetryReader.LiveEfficiencySummary(
+                workStatus: unavailableGoalSnap,
+                capabilityRadar: normalizedSnap
+            )
+            let fallbackGoalRecorder = DashboardGeometryRecorder()
+            _ = hostAndCollectText(
+                GoalWorkStreamWorkbenchView(summary: fallbackGoalSummary)
+                    .frame(width: 1040, alignment: .topLeading)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.dashboardGeometryRecorder, fallbackGoalRecorder)
+                    .coordinateSpace(name: "cap-goal-fb-\(suffix)"),
+                appearance: appearance
+            )
+            #expect(fallbackGoalRecorder.samples.contains { $0.id == "work-capability-readiness-strip" })
+            #expect(!fallbackGoalRecorder.samples.contains { $0.id == "work-capability-readiness-unavailable" })
         }
+
+        // 4. Verify resolvePreferredCapabilityRadar freshness & status precedence
+        let staleNewer = CapabilityRadarSnapshot(
+            status: "stale",
+            generatedAt: "2026-12-05T02:00:00Z",
+            asOf: "2026-12-05T02:00:00Z",
+            reason: "source_stale",
+            inventoryLayers: normalizedSnap.inventoryLayers
+        )
+        let observedOlder = CapabilityRadarSnapshot(
+            status: "observed",
+            generatedAt: "2026-12-04T12:00:00Z",
+            asOf: "2026-12-04T12:00:00Z",
+            inventoryLayers: CapabilityInventoryLayers(
+                canonicalGlobal: CapabilityCanonicalGlobalLayer(status: "observed", count: 31, syncedCount: 31)
+            )
+        )
+        let observedNewer = CapabilityRadarSnapshot(
+            status: "observed",
+            generatedAt: "2026-12-05T01:30:00Z",
+            asOf: "2026-12-05T01:30:00Z",
+            inventoryLayers: CapabilityInventoryLayers(
+                canonicalGlobal: CapabilityCanonicalGlobalLayer(status: "observed", count: 33, syncedCount: 33)
+            )
+        )
+        let staleOlder = CapabilityRadarSnapshot(
+            status: "stale",
+            generatedAt: "2026-11-20T01:00:00Z",
+            asOf: "2026-11-20T01:00:00Z",
+            reason: "source_stale",
+            inventoryLayers: CapabilityInventoryLayers(
+                canonicalGlobal: CapabilityCanonicalGlobalLayer(status: "stale", count: 29, syncedCount: 29)
+            )
+        )
+
+        // Observed beats stale & unavailable even when stale/unavailable appear earlier in candidate list
+        let pickedObservedOverStale = LiveDashboardTelemetryReader.resolvePreferredCapabilityRadar([
+            unavailableRadar,
+            staleNewer,
+            observedOlder,
+        ])
+        #expect(pickedObservedOverStale?.status == "observed")
+        #expect(pickedObservedOverStale?.inventoryLayers.canonicalGlobal.count == 31)
+
+        // Fresher generatedAt wins among observed candidates
+        let pickedFresherObserved = LiveDashboardTelemetryReader.resolvePreferredCapabilityRadar([
+            staleNewer,
+            observedOlder,
+            observedNewer,
+        ])
+        #expect(pickedFresherObserved?.status == "observed")
+        #expect(pickedFresherObserved?.generatedAt == "2026-12-05T01:30:00Z")
+        #expect(pickedFresherObserved?.inventoryLayers.canonicalGlobal.count == 33)
+
+        // Tie on timestamp preserves candidate order
+        let observedTieSecond = CapabilityRadarSnapshot(
+            status: "observed",
+            generatedAt: "2026-12-05T01:30:00Z",
+            asOf: "2026-12-05T01:30:00Z",
+            inventoryLayers: CapabilityInventoryLayers(
+                canonicalGlobal: CapabilityCanonicalGlobalLayer(status: "observed", count: 99, syncedCount: 99)
+            )
+        )
+        let pickedTieFirst = LiveDashboardTelemetryReader.resolvePreferredCapabilityRadar([
+            observedNewer,
+            observedTieSecond,
+        ])
+        #expect(pickedTieFirst?.inventoryLayers.canonicalGlobal.count == 33)
+
+        // Fresher generatedAt wins among stale candidates when no observed candidate exists
+        let pickedFresherStale = LiveDashboardTelemetryReader.resolvePreferredCapabilityRadar([
+            unavailableRadar,
+            staleOlder,
+            staleNewer,
+        ])
+        #expect(pickedFresherStale?.status == "stale")
+        #expect(pickedFresherStale?.generatedAt == "2026-12-05T02:00:00Z")
+
+        // Unavailable returned only when all candidates are unavailable
+        let pickedUnavailable = LiveDashboardTelemetryReader.resolvePreferredCapabilityRadar([unavailableRadar])
+        #expect(pickedUnavailable?.status == "unavailable")
+        #expect(LiveDashboardTelemetryReader.resolvePreferredCapabilityRadar([nil, nil]) == nil)
     }
 }
 #endif
