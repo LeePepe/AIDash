@@ -32,6 +32,7 @@ from timeutil import CST
 from L5_apps.digest.agent_efficiency_snapshot import (
     load_skill_watermarks_from_warehouse,
 )
+from L5_apps.digest.capability_radar_bridge import load_capability_radar_summary
 from L5_apps.digest.quality_snapshot import load_snapshot_from_warehouse
 
 _SECTION_TYPES = {
@@ -1838,8 +1839,9 @@ def build_snapshot(
     prior_snapshot: Mapping[str, Any] | None = None,
     quality_behavior: list[Mapping[str, Any]] | None = None,
     quality_judge: Mapping[str, Any] | None = None,
+    capability_radar_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Validate producer shape while preserving its values, nulls and estimates."""
+    """Validate producer shape and attach a null-safe, read-only capability radar."""
     problems = list(errors or [])
     _validate_optional_metric_sections(report, problems)
     _filter_pseudo_skills_from_report(report, skills_repo=skills_repo)
@@ -1876,6 +1878,7 @@ def build_snapshot(
         "diagnostics": report,
         "skills_daily": daily,
     }
+    payload["capability_radar"] = load_capability_radar_summary(capability_radar_path=capability_radar_path)
     behavior_rows = quality_behavior if quality_behavior is not None else report.get("quality_behavior")
     judge_payload = quality_judge if quality_judge is not None else report.get("quality_judge")
     if isinstance(behavior_rows, list):
@@ -2116,6 +2119,7 @@ def write_snapshot(
     raw_dir: Path | None = None,
     quality_behavior: list[Mapping[str, Any]] | None = None,
     quality_judge: Mapping[str, Any] | None = None,
+    capability_radar_path: Path | None = None,
 ) -> dict[str, Any]:
     """Capture the real report and query grain, then atomically replace output."""
     errors: list[str] = [f"retro producer exited {producer_exit_code}"] if producer_exit_code else []
@@ -2253,6 +2257,7 @@ def write_snapshot(
         prior_snapshot=prior_snapshot,
         quality_behavior=quality_behavior,
         quality_judge=quality_judge,
+        capability_radar_path=capability_radar_path,
     )
     if report_was_empty:
         payload["coverage_status"] = "missing"
