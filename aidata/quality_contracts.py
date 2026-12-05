@@ -40,32 +40,40 @@ JUDGE_COMPONENT_MAX = 3.0
 MAX_PREVIEW_CHARS = 500
 MAX_JUDGE_OUTPUT_BYTES = 64 * 1024
 
-# Twenty-five user skill packages plus the repository-local aidash-content
+# Thirty-three user skill packages plus the repository-local aidash-content
 # package. Keep this explicit: filesystem discovery is evidence, not the
 # denominator used by the product contract.
 ACTIVE_SKILLS: tuple[str, ...] = (
+    "agent-bootstrap",
     "agent-retro",
     "aidash-content",
     "aidash-metrics",
+    "apple-qa-explorer",
     "asset-screener",
     "code-review",
     "codebase-design",
     "deep-research",
     "design-studio",
+    "grill-me",
+    "grilling",
     "howto",
     "ios-architecture-testing",
     "ios-concurrency-swiftui",
     "ios-debugging-performance",
     "issue-brief",
     "knowledge-digest",
+    "layered-data-warehouse",
     "linear-board",
     "m2-dispatcher",
     "my-designer",
     "nas-smart-home",
     "personal-m2-assistant",
     "portfolio-advisor",
+    "repo-kit",
     "retro-loop",
+    "save-tool",
     "skill-contract",
+    "skill-retro",
     "story-craft",
     "team-lead",
     "workflow-hub",
@@ -124,19 +132,19 @@ def _timestamp(value: Any) -> datetime | None:
         stamp = value
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         try:
-            stamp = datetime.fromtimestamp(float(value), timezone.utc)
+            stamp = datetime.fromtimestamp(float(value), timezone.utc)  # noqa: UP017
         except (OverflowError, OSError, ValueError):
             return None
     elif isinstance(value, str) and value.strip():
         try:
-            stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))  # noqa: FURB162
         except ValueError:
             return None
     else:
         return None
     if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
-    return stamp.astimezone(timezone.utc)
+        stamp = stamp.replace(tzinfo=timezone.utc)  # noqa: UP017
+    return stamp.astimezone(timezone.utc)  # noqa: UP017
 
 
 def iso_timestamp(value: Any) -> str | None:
@@ -397,7 +405,7 @@ def _active_duration(events: Sequence[Mapping[str, Any]]) -> int:
     stamps = [_timestamp(row.get("ts")) for row in events]
     valid = sorted(stamp for stamp in stamps if stamp is not None)
     return int(sum(min(max(0.0, (right - left).total_seconds()), ACTIVE_GAP_CAP_SEC)
-                   for left, right in zip(valid, valid[1:])))
+                   for left, right in zip(valid, valid[1:])))  # noqa: RUF007
 
 
 def _group_events(events: Sequence[Mapping[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -412,7 +420,7 @@ def _group_events(events: Sequence[Mapping[str, Any]]) -> list[list[dict[str, An
         ordered = sorted(
             session_events,
             key=lambda row: (
-                _timestamp(row.get("ts")) or datetime.max.replace(tzinfo=timezone.utc),
+                _timestamp(row.get("ts")) or datetime.max.replace(tzinfo=timezone.utc),  # noqa: UP017
                 str(row.get("event_uid") or ""),
             ),
         )
@@ -436,7 +444,7 @@ def _group_events(events: Sequence[Mapping[str, Any]]) -> list[list[dict[str, An
     return sorted(
         groups,
         key=lambda grp: (
-            _timestamp(grp[0].get("ts")) or datetime.max.replace(tzinfo=timezone.utc),
+            _timestamp(grp[0].get("ts")) or datetime.max.replace(tzinfo=timezone.utc),  # noqa: UP017
             str(grp[0].get("source") or ""),
             str(grp[0].get("session_id") or ""),
             str(grp[0].get("event_uid") or ""),
@@ -451,10 +459,10 @@ def build_invocations(
     window_days: int = ROLLING_WINDOW_DAYS,
 ) -> list[dict[str, Any]]:
     """Build deterministic skill episodes from L2 activity and prompt signals."""
-    now_stamp = _timestamp(now) or datetime.now(timezone.utc)
+    now_stamp = _timestamp(now) or datetime.now(timezone.utc)  # noqa: UP017
     lower = now_stamp - timedelta(days=window_days)
     events = [row for row in normalized.get("activity_events", []) if isinstance(row, Mapping)]
-    events = [row for row in events if (_timestamp(row.get("ts")) or datetime.min.replace(tzinfo=timezone.utc)) >= lower]
+    events = [row for row in events if (_timestamp(row.get("ts")) or datetime.min.replace(tzinfo=timezone.utc)) >= lower]  # noqa: UP017
     prompt_rows = [row for row in normalized.get("prompt_signals", []) if isinstance(row, Mapping)]
     invocations: list[dict[str, Any]] = []
     groups = _group_events(events)
@@ -479,7 +487,7 @@ def build_invocations(
             and prompt.get("session_id") == first.get("session_id")
             and canonical_skill(prompt.get("skill")) == canonical_skill(first.get("skill"))
             and prompt.get("source_kind") in _HUMAN_KINDS
-            and (_timestamp(prompt.get("ts")) or datetime.min.replace(tzinfo=timezone.utc)) <= end
+            and (_timestamp(prompt.get("ts")) or datetime.min.replace(tzinfo=timezone.utc)) <= end  # noqa: UP017
             and bool(prompt.get("source_covered", True))
             for prompt in prompt_rows
         )
@@ -503,7 +511,7 @@ def build_invocations(
                 continue
             if prompt.get("correction_class") in CORRECTION_CLASSES - {"none"}:
                 corrections.append(prompt)
-        corrections.sort(key=lambda row: (_timestamp(row.get("ts")) or datetime.max.replace(tzinfo=timezone.utc), str(row.get("signal_uid"))))
+        corrections.sort(key=lambda row: (_timestamp(row.get("ts")) or datetime.max.replace(tzinfo=timezone.utc), str(row.get("signal_uid"))))  # noqa: UP017
         correction = corrections[0] if corrections else None
         invocation_id = _uid(INVOCATIONIZER_VERSION, first.get("source"), first.get("session_id"), first.get("skill"), start.isoformat())
         invocation = Invocation(
@@ -543,14 +551,14 @@ def select_judge_samples(
     invocation. Within each skill, correction/max-token/edit strata are ranked
     before recency and the stable hash, so global volume cannot starve a skill.
     """
-    now_stamp = _timestamp(now) or datetime.now(timezone.utc)
+    now_stamp = _timestamp(now) or datetime.now(timezone.utc)  # noqa: UP017
     lower = now_stamp - timedelta(days=ROLLING_WINDOW_DAYS)
     candidates = [
         dict(row) for row in invocations
         if isinstance(row, Mapping)
         and bool(row.get("eligible"))
         and canonical_skill(row.get("skill")) in ACTIVE_SKILLS
-        and lower <= (_timestamp(row.get("start_ts")) or datetime.min.replace(tzinfo=timezone.utc)) <= now_stamp
+        and lower <= (_timestamp(row.get("start_ts")) or datetime.min.replace(tzinfo=timezone.utc)) <= now_stamp  # noqa: UP017
     ]
     by_skill: dict[str, list[dict[str, Any]]] = {}
     for row in candidates:
@@ -566,7 +574,7 @@ def select_judge_samples(
                 0 if row.get("correction_class") not in (None, "none") else 1,
                 0 if row.get("max_tokens") else 1,
                 -int(row.get("edit_tool_calls") or 0),
-                -((_timestamp(row.get("start_ts")) or datetime.min.replace(tzinfo=timezone.utc)).timestamp()
+                -((_timestamp(row.get("start_ts")) or datetime.min.replace(tzinfo=timezone.utc)).timestamp()  # noqa: UP017
                   if _timestamp(row.get("start_ts")) else 0.0),
                 _uid(skill, window, str(row.get("invocation_id") or ""), local_salt),
             ),
@@ -604,7 +612,7 @@ def aggregate_behavior(
     source_as_of: Any | None = None,
     source_status: str = "covered",
 ) -> list[dict[str, Any]]:
-    now_stamp = _timestamp(now) or datetime.now(timezone.utc)
+    now_stamp = _timestamp(now) or datetime.now(timezone.utc)  # noqa: UP017
     start = now_stamp - timedelta(days=ROLLING_WINDOW_DAYS)
     rows = [
         row for row in invocations
@@ -668,7 +676,7 @@ def aggregate_judge_coverage(
     now: Any | None = None,
 ) -> dict[str, Any]:
     """Aggregate explicit eligible/judged populations without denominator drift."""
-    now_stamp = _timestamp(now) or datetime.now(timezone.utc)
+    now_stamp = _timestamp(now) or datetime.now(timezone.utc)  # noqa: UP017
     lower = now_stamp - timedelta(days=ROLLING_WINDOW_DAYS)
     invocation_rows = [row for row in invocations if isinstance(row, Mapping)]
     invocation_rows = [
