@@ -295,7 +295,15 @@ def test_digest_runner_wires_agent_retro_collect_horizon_and_merge_before_snapsh
     assert steps[adapter_idx]["observations"] == 2
 
 
-def test_digest_runner_capability_radar_refresh_warns_and_fails_open(tmp_path):
+def test_digest_runner_capability_radar_refresh_warns_and_fails_open(tmp_path, monkeypatch):
+    outside_marker = tmp_path / "outside-sentinel-ran.txt"
+    outside_sentinel_script = tmp_path / "outside_capability_radar_sentinel.py"
+    outside_sentinel_script.write_text(
+        f"from pathlib import Path\nPath({str(outside_marker)!r}).write_text('escaped', encoding='utf-8')\nraise SystemExit(99)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CAPABILITY_RADAR_SCRIPT", str(outside_sentinel_script))
+
     for slug, kwargs, expect_invoked in (
         ("nonzero_exit", {"capability_radar_present": True, "capability_radar_exit_code": 1}, True),
         ("missing_script", {"capability_radar_present": False}, False),
@@ -304,6 +312,7 @@ def test_digest_runner_capability_radar_refresh_warns_and_fails_open(tmp_path):
         sub_dir.mkdir()
         proc, snapshot, state, job_dir = _run_isolated_digest_chain(sub_dir, **kwargs)
         assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert not outside_marker.exists()
         assert "[aidata-digest]   ! capability-radar refresh warning" in proc.stdout
         assert snapshot["coverage_status"] == "healthy"
         assert (job_dir / "skills-roi.json").is_file()
@@ -327,7 +336,15 @@ def test_digest_runner_capability_radar_refresh_warns_and_fails_open(tmp_path):
             assert cr_steps == []
 
 
-def test_digest_runner_optional_telemetry_timeout_skips_without_failing_overall_state(tmp_path):
+def test_digest_runner_optional_telemetry_timeout_skips_without_failing_overall_state(tmp_path, monkeypatch):
+    outside_marker = tmp_path / "outside-sentinel-ran.txt"
+    outside_sentinel_script = tmp_path / "outside_capability_radar_sentinel.py"
+    outside_sentinel_script.write_text(
+        f"from pathlib import Path\nPath({str(outside_marker)!r}).write_text('escaped', encoding='utf-8')\nraise SystemExit(99)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CAPABILITY_RADAR_SCRIPT", str(outside_sentinel_script))
+
     proc, _, state, job_dir = _run_isolated_digest_chain(tmp_path)
     # Re-run with gtt_ledger, gtt_receipt, and bot_tl failing in cli.py collect while required sources succeed.
     cli_py = tmp_path / "aidata" / "cli.py"
@@ -348,15 +365,19 @@ def test_digest_runner_optional_telemetry_timeout_skips_without_failing_overall_
         "AIDASH_JOB_OUTPUT_DIR": str(job_dir),
         "AIDASH_DISABLE_ICLOUD_MIRROR": "1",
         "RETRO_ENGINE": str(tmp_path / "aidata" / "retro.py"),
+        "AGENT_RETRO_SCRIPT": str(tmp_path / "aidata" / "agent_retro_fixture.py"),
+        "CAPABILITY_RADAR_SCRIPT": str(tmp_path / "aidata" / "capability_radar_fixture.py"),
         "DIGEST_VAULT_SCRIPT": str(tmp_path / "aidata" / "vault.py"),
         "FIXTURE_REPORT": str(tmp_path / "aidata" / "producer-report.json"),
         "FIXTURE_PRODUCER_EXIT": "0",
+        "FIXTURE_CAPABILITY_RADAR_EXIT": "0",
         "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
         "PYTHONPATH": str(RUNNER.parent.parent),
     }
     proc = subprocess.run(["bash", str(RUNNER)], env=env, capture_output=True, text=True, timeout=30, check=False)
     state = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
     assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not outside_marker.exists()
     assert state["status"] == "idle"
     assert state["lastResult"] == "success"
     assert state["lastExitCode"] == 0
@@ -673,7 +694,9 @@ def test_digest_runner_stage3_calls_compute_skill_roi_directly_bypassing_15kb_cl
         "AIDASH_ICLOUD_SYNC_DIR": str(tmp_path / "icloud"),
         "RETRO_ENGINE": str(engine),
         "AGENT_RETRO_SCRIPT": str(tmp_path / "aidata" / "agent_retro_fixture.py"),
+        "CAPABILITY_RADAR_SCRIPT": str(tmp_path / "aidata" / "capability_radar_fixture.py"),
         "DIGEST_VAULT_SCRIPT": str(tmp_path / "aidata" / "vault.py"),
+        "FIXTURE_CAPABILITY_RADAR_EXIT": "0",
         "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
         "PYTHONPATH": os.pathsep.join([str(tmp_path / "aidata"), str(RUNNER.parent.parent)]),
     }
@@ -716,9 +739,12 @@ def test_digest_runner_sync_job_artifacts_falls_back_to_cat_and_tolerates_unwrit
         "AIDASH_JOB_OUTPUT_DIR": str(job_dir),
         "AIDASH_ICLOUD_SYNC_DIR": str(tmp_path / "icloud"),
         "RETRO_ENGINE": str(tmp_path / "aidata" / "retro.py"),
+        "AGENT_RETRO_SCRIPT": str(tmp_path / "aidata" / "agent_retro_fixture.py"),
+        "CAPABILITY_RADAR_SCRIPT": str(tmp_path / "aidata" / "capability_radar_fixture.py"),
         "DIGEST_VAULT_SCRIPT": str(tmp_path / "aidata" / "vault.py"),
         "FIXTURE_REPORT": str(tmp_path / "aidata" / "producer-report.json"),
         "FIXTURE_PRODUCER_EXIT": "0",
+        "FIXTURE_CAPABILITY_RADAR_EXIT": "0",
         "PATH": str(tmp_path / "bin") + os.pathsep + os.environ["PATH"],
         "PYTHONPATH": os.pathsep.join([str(tmp_path / "aidata"), str(RUNNER.parent.parent)]),
     }
