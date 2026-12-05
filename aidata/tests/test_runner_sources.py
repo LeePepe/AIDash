@@ -56,7 +56,16 @@ def _run_isolated_digest_chain(
     # actual snapshot module and shell orchestration under test run unchanged.
     python = bin_dir / "python3"
     python.write_text(
-        '#!/bin/bash\nif [[ "$1" == "-m" && "$2" == "L5_apps.digest.event_bridge" ]]; then exit 0; fi\n'
+        '#!/bin/bash\n'
+        'if [[ "$1" == "-m" && "$2" == "L5_apps.digest.event_bridge" ]]; then\n'
+        + f'  {shlex.quote(sys.executable)} -c \'import json, os, sys; from pathlib import Path; '
+        'log = Path(os.environ["AIDASH_JOB_OUTPUT_DIR"]) / "stage-order.jsonl"; '
+        'log.parent.mkdir(parents=True, exist_ok=True); '
+        'fh = log.open("a", encoding="utf-8"); '
+        'fh.write(json.dumps({"step": "event_bridge", "argv": sys.argv[1:]}) + "\\n"); '
+        'fh.close()\' "$@"\n'
+        '  exit 0\n'
+        'fi\n'
         + f'exec {shlex.quote(sys.executable)} "$@"\n'
     )
     python.chmod(0o755)
@@ -192,12 +201,14 @@ def test_digest_runner_wires_agent_retro_collect_horizon_and_merge_before_snapsh
     ar_pos = runner_text.find("adapters.agent_retro")
     sw_pos = runner_text.find("adapters.session_work")
     roi_snap_pos = runner_text.find("L5_apps.digest.skills_roi_snapshot")
+    loopback_pos = runner_text.find("L5_apps.digest.event_bridge --auto-loopback --harvest-jev")
     eff_snap_pos = runner_text.find("L5_apps.digest.agent_efficiency_snapshot")
     ws_snap_pos = runner_text.find("L5_apps.digest.work_status_snapshot")
     assert ar_pos != -1, "aidata_digest_run.sh must invoke adapters.agent_retro"
     assert sw_pos != -1, "aidata_digest_run.sh must invoke adapters.session_work"
+    assert loopback_pos != -1, "aidata_digest_run.sh must invoke L5_apps.digest.event_bridge --auto-loopback --harvest-jev"
     assert ws_snap_pos != -1, "aidata_digest_run.sh must invoke L5_apps.digest.work_status_snapshot"
-    assert ar_pos < sw_pos < roi_snap_pos < eff_snap_pos < ws_snap_pos
+    assert ar_pos < sw_pos < roi_snap_pos < loopback_pos < eff_snap_pos < ws_snap_pos
 
     proc, _, state, job_dir = _run_isolated_digest_chain(tmp_path, agent_retro_present=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -216,11 +227,31 @@ def test_digest_runner_wires_agent_retro_collect_horizon_and_merge_before_snapsh
         i for i, item in enumerate(steps)
         if i > sw_adapter_idx and item["step"] == "cli" and item["argv"] == ["merge"]
     )
+    auto_loopback_idx = next(
+        i for i, item in enumerate(steps)
+        if item["step"] == "event_bridge"
+        and "--auto-loopback" in item["argv"]
+        and "--harvest-jev" in item["argv"]
+    )
+    consume_learning_idx = next(
+        i for i, item in enumerate(steps)
+        if item["step"] == "event_bridge" and "--consume-learning" in item["argv"]
+    )
     digest_idx = next(
         i for i, item in enumerate(steps)
         if item["step"] == "cli" and item["argv"] and item["argv"][0] == "digest"
     )
-    assert ar_collect_idx < ar_horizon_idx < adapter_idx < sw_adapter_idx < post_sw_merge_idx < digest_idx
+    assert (
+        ar_collect_idx
+        < ar_horizon_idx
+        < adapter_idx
+        < sw_adapter_idx
+        < post_sw_merge_idx
+        < auto_loopback_idx
+        < consume_learning_idx
+        < digest_idx
+    )
+    assert "--roi-report" in steps[auto_loopback_idx]["argv"]
     assert steps[adapter_idx]["observations"] == 2
 
 
