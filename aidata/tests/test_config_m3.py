@@ -146,6 +146,38 @@ def test_icloud_disable_flag_and_bounded_probe_degrade_safely(monkeypatch, tmp_p
 
 
 @pytest.mark.unit
+def test_external_dir_readable_bounds_volumes_probe_and_caches(monkeypatch, tmp_path):
+    import subprocess
+
+    local_dir = tmp_path / "local-handoff"
+    local_dir.mkdir()
+    assert config.is_external_dir_readable(local_dir) is True
+    assert config.is_external_dir_readable(tmp_path / "missing") is False
+
+    fake_vol = Path("/Volumes/MockSSD/Development/handoff")
+    monkeypatch.setattr(config, "_EXTERNAL_DIR_PROBE_CACHE", {})
+    calls = []
+
+    def timeout_probe(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise subprocess.TimeoutExpired(cmd="probe", timeout=1.5)
+
+    monkeypatch.setattr(config.subprocess, "run", timeout_probe)
+    assert config.is_external_dir_readable(fake_vol) is False
+    # Second call uses cached False without spawning another subprocess.
+    assert config.is_external_dir_readable(fake_vol) is False
+    assert len(calls) == 1
+
+    monkeypatch.setattr(config, "_EXTERNAL_DIR_PROBE_CACHE", {})
+    monkeypatch.setattr(
+        config.subprocess,
+        "run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(args=["probe"], returncode=0),
+    )
+    assert config.is_external_dir_readable(fake_vol) is True
+
+
+@pytest.mark.unit
 def test_fresh_config_import_disables_product_blob(monkeypatch):
     fresh_config = _load_config_without_local(monkeypatch)
 

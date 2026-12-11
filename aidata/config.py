@@ -105,6 +105,70 @@ def resolve_icloud_sync_dir(explicit: Path | None = None) -> Path | None:
     return AIDASH_ICLOUD_SYNC_DIR
 
 
+_EXTERNAL_DIR_PROBE_CACHE: dict[Path, bool] = {}
+_EXTERNAL_DIR_PROBE_SCRIPT = (
+    "import os, sys\n"
+    "with os.scandir(sys.argv[1]) as it:\n"
+    "    next(it, None)\n"
+)
+
+
+def _resolves_to_external_volume(path: Path) -> bool:
+    """Return True if path or its symlink target lives under /Volumes/."""
+    raw = str(path)
+    if raw == "/Volumes" or raw.startswith("/Volumes/"):
+        return True
+    try:
+        resolved = os.path.realpath(raw)
+        return resolved == "/Volumes" or resolved.startswith("/Volumes/")
+    except OSError:
+        return False
+
+
+def is_external_dir_readable(path: Path, *, timeout_sec: float | None = None) -> bool:
+    """Bound directory-enumeration probes on /Volumes/* so macOS TCC stalls fail fast.
+
+    When launched under a LaunchAgent without Removable Volumes TCC consent,
+    `opendir` / `open` on `/Volumes/*` (or a symlink targeting `/Volumes/*`)
+    blocks for the kernel approval watchdog (~120s) before failing with EINTR.
+    Probing once per external root in a short-lived subprocess turns that
+    multi-minute stall into a bounded (<2s) negative cache hit.
+    """
+    expanded = Path(path).expanduser()
+    if not _resolves_to_external_volume(expanded):
+        try:
+            return expanded.is_dir()
+        except OSError:
+            return False
+    cache_key = expanded
+    try:
+        cache_key = Path(os.path.realpath(str(expanded)))
+    except OSError:
+        cache_key = expanded
+    cached = _EXTERNAL_DIR_PROBE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    probe_timeout = (
+        float(timeout_sec)
+        if timeout_sec is not None
+        else float(os.environ.get("AIDATA_EXTERNAL_DIR_PROBE_TIMEOUT_SEC", "1.5"))
+    )
+    try:
+        result = subprocess.run(  # nosec B603
+            [sys.executable, "-c", _EXTERNAL_DIR_PROBE_SCRIPT, str(cache_key)],
+            capture_output=True,
+            text=True,
+            check=False,
+            shell=False,
+            timeout=max(0.2, probe_timeout),
+        )
+        ok = result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    _EXTERNAL_DIR_PROBE_CACHE[cache_key] = ok
+    return ok
+
+
 def icloud_sync_available(sync_dir: Path | None = None) -> bool:
     """Return whether iCloud sync is enabled for this process."""
     return resolve_icloud_sync_dir(sync_dir) is not None
