@@ -23,6 +23,8 @@ from config import (
     GTT_XFER_DIR,
     ICLOUD_DRIVE_ROOT,
     RAW_DIR,
+    _resolves_to_external_volume,
+    is_external_dir_readable,
     resolve_icloud_sync_dir,
 )
 from rawio import raw_source_lock
@@ -272,6 +274,8 @@ def pull_icloud_telemetry_shards(
                     continue
                 key = f"{remote_host}/{source}/{shard.name}"
                 if source in {"gtt_ledger", "gtt_receipt", "bot_tl"}:
+                    if _resolves_to_external_volume(GTT_XFER_DIR) and not is_external_dir_readable(GTT_XFER_DIR):
+                        continue
                     destination = _safe_shard_path(
                         GTT_XFER_DIR / "icloud", remote_host, f"{source}-{shard.name}"
                     )
@@ -407,6 +411,8 @@ def pull_remote_batches(*, sources: Sequence[str] | None = None) -> int:
     selected = sources if sources is not None else ("gtt_ledger", "gtt_receipt", "bot_tl")
     imported = pull_icloud_telemetry_shards(sources=selected)
     if not AIDATA_SYNC_STORAGE_ACCOUNT or time.monotonic() >= deadline:
+        return imported
+    if _resolves_to_external_volume(GTT_XFER_DIR) and not is_external_dir_readable(GTT_XFER_DIR):
         return imported
     env = _child_environment()
     executable = shutil.which("az", path=env.get("PATH"))

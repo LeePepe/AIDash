@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from cleanio import write_clean
-from config import GTT_HANDOFF_ROOTS, GTT_XFER_DIR
+from config import GTT_HANDOFF_ROOTS, GTT_XFER_DIR, is_external_dir_readable
 from rawio import read_raw, write_raw
 from redaction import redact
 from state import get_watermark, set_watermark
@@ -164,6 +164,8 @@ def _ledger_record(record: dict[str, Any]) -> dict[str, Any]:
 
 def _local_records() -> Iterable[dict[str, Any]]:
     for root in GTT_HANDOFF_ROOTS:
+        if not is_external_dir_readable(root):
+            continue
         try:
             children = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith("_"))
         except OSError:
@@ -211,13 +213,16 @@ def collect() -> int:
     new_bundle_stats = dict(cached_stats)
 
     by_key: dict[str, dict[str, Any]] = {}
-    try:
-        bundles = [
-            p for p in GTT_XFER_DIR.rglob("*")
-            if p.suffix in {".jsonl", ".tgz"} and not p.name.startswith(".")
-        ]
-        bundles.sort(key=_bundle_sort_key)
-    except OSError:
+    if is_external_dir_readable(GTT_XFER_DIR):
+        try:
+            bundles = [
+                p for p in GTT_XFER_DIR.rglob("*")
+                if p.suffix in {".jsonl", ".tgz"} and not p.name.startswith(".")
+            ]
+            bundles.sort(key=_bundle_sort_key)
+        except OSError:
+            bundles = []
+    else:
         bundles = []
     for bundle in bundles:
         if time.monotonic() >= bundle_deadline:

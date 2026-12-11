@@ -816,3 +816,31 @@ def test_bot_tl_collect_runs_local_records_after_slow_cloud_pull_and_preserves_c
     assert written[0]["payload"]["evt"] == "NEED_GO"
     assert watermarks["bot_tl"]["files"] == saved_files
 
+
+@pytest.mark.unit
+def test_bot_tl_and_gtt_skip_unreadable_external_handoff_roots(monkeypatch, tmp_path, watermarks):
+    handoff = tmp_path / "handoff"
+    goal = handoff / "goal-1"
+    goal.mkdir(parents=True)
+    (goal / "ledger.md").write_text("- 2026-10-28T01:00:00+08:00 | EVT=HOT_APPEND | id=B1\n", encoding="utf-8")
+    xfer = handoff / "_box-xfer"
+    xfer.mkdir(parents=True)
+    prmon = handoff / "_watch/prmon"
+    prmon.mkdir(parents=True)
+    (prmon / "heartbeat.json").write_text('{"generated_at":"2026-10-28T01:00:00+08:00"}', encoding="utf-8")
+
+    monkeypatch.setattr(bot_tl, "GTT_HANDOFF_ROOTS", (handoff,))
+    monkeypatch.setattr(bot_tl, "GTT_XFER_DIR", xfer)
+    monkeypatch.setattr(bot_tl, "PRMON_WATCH_DIR", prmon)
+    monkeypatch.setattr(bot_tl, "CLAUDE_QUOTA_CACHE", tmp_path / "missing-quota.json")
+    monkeypatch.setattr(bot_tl, "is_external_dir_readable", lambda _p: False)
+    monkeypatch.setattr(gtt_ledger, "GTT_HANDOFF_ROOTS", (handoff,))
+    monkeypatch.setattr(gtt_ledger, "GTT_XFER_DIR", xfer)
+    monkeypatch.setattr(gtt_ledger, "is_external_dir_readable", lambda _p: False)
+
+    assert bot_tl._local_records() == []
+    assert bot_tl._prmon_records() == ([], None)
+    assert bot_tl._remote_records() == []
+    assert list(gtt_ledger._local_records()) == []
+
+

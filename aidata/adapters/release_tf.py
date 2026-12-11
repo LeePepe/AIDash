@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from cleanio import write_clean
-from config import GITHUB_CI_REPOS, HOME
+from config import GITHUB_CI_REPOS, HOME, is_external_dir_readable
 from rawio import read_raw, write_raw_snapshot
 from state import get_watermark, set_watermark
 
@@ -118,6 +118,8 @@ def _release_classification(steps: list[dict[str, Any]], run: dict[str, Any],
 
 def _evidence_runs() -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
+    if not is_external_dir_readable(_EVIDENCE_PATH.parent):
+        return records
     try:
         lines = _EVIDENCE_PATH.read_text(encoding="utf-8").splitlines()
     except OSError:

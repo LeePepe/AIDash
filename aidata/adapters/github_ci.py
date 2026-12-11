@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from cleanio import write_clean
-from config import GITHUB_CI_REPOS
+from config import GITHUB_CI_REPOS, is_external_dir_readable
 from rawio import read_raw, write_raw_snapshot
 from state import get_watermark, set_watermark
 
@@ -129,6 +129,8 @@ def _failure_category(job_name: str, conclusion: str | None, step_name: str | No
 def _evidence_runs() -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for path in _EVIDENCE_PATHS:
+        if not is_external_dir_readable(path.parent):
+            continue
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:

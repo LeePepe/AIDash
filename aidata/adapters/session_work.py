@@ -422,7 +422,7 @@ def _extract_pr_number(raw_pr: Any) -> int | None:
 def _discover_known_goals(handoff_roots: Sequence[Path]) -> set[str]:
     known: set[str] = set()
     for root in handoff_roots:
-        if not root or not root.is_dir():
+        if not root or not config.is_external_dir_readable(root):
             continue
         try:
             for child in root.iterdir():
