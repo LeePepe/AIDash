@@ -620,6 +620,40 @@ def test_github_ci_collect_ranks_failures_before_per_repo_cap_and_retries_deferr
 
 
 @pytest.mark.unit
+def test_github_ci_evidence_runs_skips_unreadable_external_volume(monkeypatch, tmp_path):
+    evidence = tmp_path / "03-ci-runs-evidence.md"
+    evidence.write_text(
+        "| Run ID | Repo | Workflow | Conclusion | Timestamp |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| 999 | AIDash | CI | success | 2026-10-27T00:00:00Z |\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(github_ci, "_EVIDENCE_PATHS", (evidence,))
+    monkeypatch.setattr(github_ci, "is_external_dir_readable", lambda _p: False)
+    assert github_ci._evidence_runs() == []
+
+    monkeypatch.setattr(github_ci, "is_external_dir_readable", lambda _p: True)
+    assert len(github_ci._evidence_runs()) == 1
+
+
+@pytest.mark.unit
+def test_release_tf_evidence_runs_skips_unreadable_external_volume(monkeypatch, tmp_path):
+    evidence = tmp_path / "04-tf-release-evidence.md"
+    evidence.write_text(
+        "| Run ID | Repo | Workflow | Conclusion | Timestamp |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| 888 | AIDash | Release | success | 2026-10-27T00:00:00Z |\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(release_tf, "_EVIDENCE_PATH", evidence)
+    monkeypatch.setattr(release_tf, "is_external_dir_readable", lambda _p: False)
+    assert release_tf._evidence_runs() == []
+
+    monkeypatch.setattr(release_tf, "is_external_dir_readable", lambda _p: True)
+    assert len(release_tf._evidence_runs()) == 1
+
+
+@pytest.mark.unit
 def test_github_ci_gh_api_clamps_timeout_to_remaining_deadline(monkeypatch):
     seen_timeouts = []
     monkeypatch.setattr(github_ci.shutil, "which", lambda _name: "/usr/bin/gh")

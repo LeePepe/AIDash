@@ -143,7 +143,7 @@ def _invoke(script: Path, args: list[str], warnings: list[str], timeout: int = 6
 
 def _close_goals(root: Path, proposals: Path, watermark: Path, provider: TodoSyncProvider | None, sync: bool, result: dict) -> None:
     goals = []
-    for goal in sorted(root.iterdir()) if root.is_dir() else []:
+    for goal in sorted(root.iterdir()) if config.is_external_dir_readable(root) else []:
         if goal.is_symlink() or not goal.is_dir() or goal.name.startswith(("_", ".")):
             continue
         result["goals_scanned"] += 1
@@ -233,7 +233,7 @@ def run_auto_loopback_sync(
         _close_goals(root, proposals, watermark, active_provider, sync_linear_done, result)
     except (OSError, ValueError, TypeError):
         warnings.append("goal closeout unavailable; retry next pulse")
-    if root.is_dir():
+    if config.is_external_dir_readable(root):
         story_args = ["ingest-completed-goals", "--handoff-root", str(root), "--json"]
         for flag, value in [("--pool-path", story_pool_path), ("--watermark-path", story_watermark_path)]:
             if value is not None:

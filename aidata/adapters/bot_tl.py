@@ -19,6 +19,7 @@ from config import (
     GTT_HANDOFF_ROOTS,
     GTT_XFER_DIR,
     PRMON_WATCH_DIR,
+    is_external_dir_readable,
 )
 from rawio import read_raw, write_raw
 from state import get_watermark, set_watermark
@@ -98,7 +99,7 @@ def _local_records(
     for root in GTT_HANDOFF_ROOTS:
         if deadline is not None and time.monotonic() >= deadline:
             break
-        if str(root).startswith("/Volumes/") and not root.exists():
+        if not is_external_dir_readable(root):
             continue
         try:
             goals = [p for p in root.iterdir() if p.is_dir() and not p.name.startswith("_")]
@@ -171,6 +172,8 @@ def _local_records(
 def _prmon_records() -> tuple[list[dict[str, Any]], dict[str, int] | None]:
     records: list[dict[str, Any]] = []
     cursor = None
+    if not is_external_dir_readable(PRMON_WATCH_DIR):
+        return records, cursor
     history = PRMON_WATCH_DIR / "heartbeat-history.jsonl"
     try:
         old = get_watermark("bot_tl_prmon_history") or {}
@@ -224,7 +227,7 @@ def _remote_records(
     records: list[dict[str, Any]] = []
     cached_stats = file_stats if isinstance(file_stats, dict) else {}
     updated_stats = new_file_stats if isinstance(new_file_stats, dict) else {}
-    if str(GTT_XFER_DIR).startswith("/Volumes/") and not GTT_XFER_DIR.exists():
+    if not is_external_dir_readable(GTT_XFER_DIR):
         return records
     try:
         paths = [

@@ -349,3 +349,14 @@ def test_oversized_ledger_is_rejected_not_partially_verified(tmp_path):
     assert result["goals_completed_verified"] == result["proposals_resolved"] == 0
     assert any("completion evidence unreadable" in warning for warning in result["warnings"])
     assert read_latest_records(tmp_path / "proposals.jsonl")["goal-x"]["status"] == "pending"
+
+
+def test_auto_loopback_skips_unreadable_external_handoff_root(monkeypatch, tmp_path):
+    _goal(tmp_path / "handoff")
+    _proposal(tmp_path / "proposals.jsonl")
+    monkeypatch.setattr(loopback.config, "is_external_dir_readable", lambda _p: False)
+    result = _pulse(tmp_path)
+    assert result["ok"] is True
+    assert result["goals_scanned"] == 0
+    assert result["story_candidates"] == {}
+
