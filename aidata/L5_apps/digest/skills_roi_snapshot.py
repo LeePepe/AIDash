@@ -284,7 +284,8 @@ def _synthesize_skill_retro_summary(
 
     for det in details_list:
         sk = str(det.get("skill") or "")
-        for ref in det.get("references") or []:
+        refs_val = det.get("references")
+        for ref in refs_val if isinstance(refs_val, list) else []:
             if not isinstance(ref, Mapping):
                 continue
             hits = int(ref.get("hits_30d") or 0)
@@ -293,7 +294,8 @@ def _synthesize_skill_retro_summary(
                 hot_drawers.append(entry_ref)
             elif ref.get("is_unhit"):
                 deadwood_drawers.append(entry_ref)
-        for sc in det.get("scripts") or []:
+        scripts_val = det.get("scripts")
+        for sc in scripts_val if isinstance(scripts_val, list) else []:
             if not isinstance(sc, Mapping):
                 continue
             calls = int(sc.get("calls_30d") or 0)
@@ -1713,6 +1715,86 @@ def compute_skill_version_evolution(
 
 
 
+def _is_non_bool_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _normalize_compact_skill_details(report: dict[str, Any]) -> None:
+    """Normalize compact inventory rows in `report['skill_details']` before validation."""
+    details = report.get("skill_details")
+    if not isinstance(details, list):
+        return
+    normalized_rows: list[Any] = []
+    for item in details:
+        if not isinstance(item, dict):
+            normalized_rows.append(item)
+            continue
+        refs_val = item.get("references")
+        scripts_val = item.get("scripts")
+        if not (_is_non_bool_int(refs_val) or _is_non_bool_int(scripts_val)):
+            normalized_rows.append(item)
+            continue
+        row = dict(item)
+        if _is_non_bool_int(refs_val):
+            row.setdefault("references_count", refs_val)
+            row["references"] = []
+        if _is_non_bool_int(scripts_val):
+            row.setdefault("scripts_count", scripts_val)
+            row["scripts"] = []
+        scope_val = row.get("scope")
+        if not isinstance(scope_val, str) or not scope_val.strip():
+            row["scope"] = "user"
+        eval_val = row.get("eval_cases")
+        if "eval_cases" not in row or eval_val is None:
+            row["eval_cases"] = []
+        elif _is_non_bool_int(eval_val):
+            row.setdefault("eval_cases_count", eval_val)
+            row["eval_cases"] = []
+        normalized_rows.append(row)
+    report["skill_details"] = normalized_rows
+
+
+def _derive_observed_root_source_as_of(
+    report: Mapping[str, Any],
+    daily: Sequence[Mapping[str, Any]],
+) -> str | None:
+    """Derive latest parseable observed `source_as_of` from canonical sections, falling back to `daily`."""
+    def _latest(candidates: Sequence[Any]) -> str | None:
+        best: tuple[datetime, str] | None = None
+        for raw in candidates:
+            if not isinstance(raw, str):
+                continue
+            cleaned = raw.strip()
+            if not cleaned:
+                continue
+            parsed = _parse_iso_timestamp(cleaned)
+            if parsed is None:
+                continue
+            if best is None or parsed > best[0]:
+                best = (parsed, cleaned)
+        return best[1] if best is not None else None
+
+    section_candidates: list[Any] = []
+    for key, kind in _SECTION_TYPES.items():
+        section = report.get(key)
+        if not isinstance(section, kind):
+            continue
+        populations = section if kind is list else [section]
+        for population in populations:
+            if isinstance(population, Mapping):
+                section_candidates.append(population.get("source_as_of"))
+    derived = _latest(section_candidates)
+    if derived is not None:
+        return derived
+
+    daily_candidates = [
+        row.get("source_as_of")
+        for row in daily
+        if isinstance(row, Mapping)
+    ]
+    return _latest(daily_candidates)
+
+
 def _validate_optional_metric_sections(report: dict[str, Any], problems: list[str]) -> None:
     """Validate optional observed metric sections without changing the report."""
     required = {
@@ -1783,27 +1865,31 @@ def _validate_optional_metric_sections(report: dict[str, Any], problems: list[st
                         problems.append(
                             f"optional metric section skill_details[{index}].{num_key} must be numeric or null"
                         )
-                for sc_idx, sc_item in enumerate(item.get("scripts") or []):
-                    if not isinstance(sc_item, dict):
-                        continue
-                    rel_sc = str(sc_item.get("rel_path") or "")
-                    if (
-                        "__pycache__" in rel_sc
-                        or rel_sc.endswith((".pyc", "/__init__.py"))
-                        or "/data/" in rel_sc
-                    ):
-                        problems.append(
-                            f"optional metric section skill_details[{index}].scripts[{sc_idx}] contains invalid script path: {rel_sc}"
-                        )
-                for ev_idx, ev_item in enumerate(item.get("eval_cases") or []):
-                    if not isinstance(ev_item, dict):
-                        continue
-                    ev_id = str(ev_item.get("id") or "").strip()
-                    ev_title = str(ev_item.get("title") or "").strip()
-                    if ev_id and ev_title == ev_id:
-                        problems.append(
-                            f"optional metric section skill_details[{index}].eval_cases[{ev_idx}] must have human-readable title != id ({ev_id})"
-                        )
+                scripts_list = item.get("scripts")
+                if isinstance(scripts_list, list):
+                    for sc_idx, sc_item in enumerate(scripts_list):
+                        if not isinstance(sc_item, dict):
+                            continue
+                        rel_sc = str(sc_item.get("rel_path") or "")
+                        if (
+                            "__pycache__" in rel_sc
+                            or rel_sc.endswith((".pyc", "/__init__.py"))
+                            or "/data/" in rel_sc
+                        ):
+                            problems.append(
+                                f"optional metric section skill_details[{index}].scripts[{sc_idx}] contains invalid script path: {rel_sc}"
+                            )
+                eval_list = item.get("eval_cases")
+                if isinstance(eval_list, list):
+                    for ev_idx, ev_item in enumerate(eval_list):
+                        if not isinstance(ev_item, dict):
+                            continue
+                        ev_id = str(ev_item.get("id") or "").strip()
+                        ev_title = str(ev_item.get("title") or "").strip()
+                        if ev_id and ev_title == ev_id:
+                            problems.append(
+                                f"optional metric section skill_details[{index}].eval_cases[{ev_idx}] must have human-readable title != id ({ev_id})"
+                            )
 
 
 
@@ -1843,6 +1929,11 @@ def build_snapshot(
 ) -> dict[str, Any]:
     """Validate producer shape and attach a null-safe, read-only capability radar."""
     problems = list(errors or [])
+    _normalize_compact_skill_details(report)
+    if report.get("ok") is True and not report.get("source_as_of"):
+        derived_as_of = _derive_observed_root_source_as_of(report, daily)
+        if derived_as_of is not None:
+            report["source_as_of"] = derived_as_of
     _validate_optional_metric_sections(report, problems)
     _filter_pseudo_skills_from_report(report, skills_repo=skills_repo)
     if any(field not in report for field in _META):
