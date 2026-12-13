@@ -128,6 +128,8 @@ def test_missing_db_degrades(monkeypatch, tmp_path):
 
 @pytest.mark.unit
 def test_copilot_collects_skill_metadata_without_prompt_bodies(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+
     db = tmp_path / "session-store.db"
     with sqlite3.connect(db) as con:
         con.execute("CREATE TABLE turns (id INTEGER PRIMARY KEY, session_id TEXT, timestamp TEXT, assistant_response TEXT)")
@@ -138,7 +140,8 @@ def test_copilot_collects_skill_metadata_without_prompt_bodies(monkeypatch, tmp_
     monkeypatch.setattr(copilot, "write_raw", lambda source, rows: captured.extend(rows) or len(rows))
     monkeypatch.setattr(copilot, "get_watermark", lambda source: 0)
     monkeypatch.setattr(copilot, "set_watermark", lambda source, value: None)
-    assert copilot.collect() == 1
+    now = datetime(2026, 11, 12, 12, tzinfo=timezone.utc)  # noqa: UP017 - hook Python 3.9
+    assert copilot.collect(now=now) == 1
     assert len(captured) == 1
     assert {key: captured[0][key] for key in ("turn_id", "session_id", "timestamp", "skill")} == {"turn_id": 1, "session_id": "s1", "timestamp": "2026-11-12T01:00:00Z", "skill": "team-lead"}
     assert "SECRET_PROMPT" not in repr(captured)

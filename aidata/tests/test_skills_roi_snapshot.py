@@ -491,3 +491,136 @@ def test_capability_radar_unavailable_layer_and_invalid_optional_counts_stay_nul
     assert radar["inventory_layers"]["canonical_global"]["count"] is None
     assert radar["inventory_layers"]["canonical_global"]["synced_count"] is None
     assert radar["inventory_layers"]["linked_collected_tools"]["repo_count"] is None
+
+
+def test_build_snapshot_normalizes_compact_skill_details_and_derives_source_as_of():
+    full_report_path = Path(__file__).parent / "fixtures" / "skills_roi_report.json"
+    report = json.loads(full_report_path.read_text(encoding="utf-8"))
+    report["source_as_of"] = None
+    report["S4_usage_and_r1"]["source_as_of"] = "2026-11-11T16:30:00+08:00"
+    report["skill_details"] = [
+        {
+            "skill": "team-lead",
+            "skill_md_bytes": 7755,
+            "references": 2,
+            "scripts": 3,
+            "loads": 4,
+        },
+        {
+            "skill": "agent-bootstrap",
+            "skill_md_bytes": 4200,
+            "references": 0,
+            "scripts": 1,
+            "eval_cases": 5,
+            "loads": 0,
+        },
+    ]
+
+    payload = skills_roi_snapshot.build_snapshot(report, [])
+
+    assert payload["coverage_status"] == "healthy"
+    assert "errors" not in payload
+    assert payload["source_as_of"] == "2026-11-11T16:30:00+08:00"
+    assert payload["diagnostics"]["source_as_of"] == "2026-11-11T16:30:00+08:00"
+    details = payload["skill_details"]
+    assert len(details) == 2
+    assert details[0]["skill"] == "team-lead"
+    assert details[0]["scope"] == "user"
+    assert details[0]["references"] == []
+    assert details[0]["references_count"] == 2
+    assert details[0]["scripts"] == []
+    assert details[0]["scripts_count"] == 3
+    assert details[0]["eval_cases"] == []
+    assert details[1]["eval_cases"] == []
+    assert details[1]["eval_cases_count"] == 5
+    assert payload["skill_retro"]["summary"]["hot_drawers_count"] == 0
+
+
+def test_build_snapshot_derives_source_as_of_from_daily_when_sections_lack_timestamp_and_never_uses_window_end():
+    full_report_path = Path(__file__).parent / "fixtures" / "skills_roi_report.json"
+    report = json.loads(full_report_path.read_text(encoding="utf-8"))
+    report["source_as_of"] = None
+    for key in skills_roi_snapshot._SECTION_TYPES:
+        section = report[key]
+        if isinstance(section, dict):
+            section["source_as_of"] = None
+        elif isinstance(section, list):
+            for pop in section:
+                pop["source_as_of"] = None
+
+    # Without daily watermarks, window_end / generated_at must never be substituted
+    no_daily_payload = skills_roi_snapshot.build_snapshot(json.loads(json.dumps(report)), [])
+    assert no_daily_payload["coverage_status"] == "error"
+    assert no_daily_payload["source_as_of"] is None
+
+    daily = [
+        {"day": "2026-11-10", "source": "copilot_cli_skill", "skill": "team-lead", "n": 1, "sessions": 1, "source_as_of": "2026-11-10"},
+        {"day": "2026-11-11", "source": "copilot_cli_skill", "skill": "team-lead", "n": 2, "sessions": 1, "source_as_of": "2026-11-11"},
+    ]
+    payload = skills_roi_snapshot.build_snapshot(report, daily)
+    assert payload["coverage_status"] == "healthy"
+    assert "errors" not in payload
+    assert payload["source_as_of"] == "2026-11-11"
+
+
+def test_synthesize_skill_retro_summary_handles_integer_references_and_scripts():
+    report = {
+        "ok": True,
+        "window_cst": "30d",
+        "window_start": "2026-10-13T00:00:00+08:00",
+        "window_end": "2026-11-11T23:59:59+08:00",
+        "source_as_of": "2026-11-11T14:00:00+08:00",
+        "sample_size": 2,
+        "coverage_status": "healthy",
+        "skill_details": [
+            {"skill": "team-lead", "references": 2, "scripts": 5, "loads": 1},
+        ],
+    }
+
+    retro = skills_roi_snapshot._synthesize_skill_retro_summary(report)
+    assert retro["ok"] is True
+    assert retro["summary"]["hot_drawers_count"] == 0
+    assert retro["summary"]["true_catcher_scripts_count"] == 0
+
+
+def test_build_snapshot_rejects_malformed_skill_details_and_bool_references():
+    full_report_path = Path(__file__).parent / "fixtures" / "skills_roi_report.json"
+    base_report = json.loads(full_report_path.read_text(encoding="utf-8"))
+
+    broken_only = {**base_report, "skill_details": [{"skill": "broken-only"}]}
+    broken_payload = skills_roi_snapshot.build_snapshot(broken_only, [])
+    assert broken_payload["coverage_status"] == "error"
+    assert any("skill_details[0] missing" in err for err in broken_payload.get("errors", []))
+
+    bool_refs = {
+        **base_report,
+        "skill_details": [
+            {
+                "skill": "team-lead",
+                "scope": "user",
+                "references": True,
+                "scripts": [],
+                "eval_cases": [],
+            }
+        ],
+    }
+    bool_payload = skills_roi_snapshot.build_snapshot(bool_refs, [])
+    assert bool_payload["coverage_status"] == "error"
+    assert any("skill_details[0].references must be a list" in err for err in bool_payload.get("errors", []))
+
+    neg_refs = {
+        **base_report,
+        "skill_details": [
+            {
+                "skill": "team-lead",
+                "scope": "user",
+                "references": -1,
+                "scripts": [],
+                "eval_cases": [],
+            }
+        ],
+    }
+    neg_payload = skills_roi_snapshot.build_snapshot(neg_refs, [])
+    assert neg_payload["coverage_status"] == "error"
+    assert any("skill_details[0].references must be a list" in err for err in neg_payload.get("errors", []))
+
