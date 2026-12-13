@@ -1715,8 +1715,8 @@ def compute_skill_version_evolution(
 
 
 
-def _is_non_bool_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+def _is_nonnegative_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _normalize_compact_skill_details(report: dict[str, Any]) -> None:
@@ -1731,14 +1731,14 @@ def _normalize_compact_skill_details(report: dict[str, Any]) -> None:
             continue
         refs_val = item.get("references")
         scripts_val = item.get("scripts")
-        if not (_is_non_bool_int(refs_val) or _is_non_bool_int(scripts_val)):
+        if not (_is_nonnegative_int(refs_val) or _is_nonnegative_int(scripts_val)):
             normalized_rows.append(item)
             continue
         row = dict(item)
-        if _is_non_bool_int(refs_val):
+        if _is_nonnegative_int(refs_val):
             row.setdefault("references_count", refs_val)
             row["references"] = []
-        if _is_non_bool_int(scripts_val):
+        if _is_nonnegative_int(scripts_val):
             row.setdefault("scripts_count", scripts_val)
             row["scripts"] = []
         scope_val = row.get("scope")
@@ -1747,7 +1747,7 @@ def _normalize_compact_skill_details(report: dict[str, Any]) -> None:
         eval_val = row.get("eval_cases")
         if "eval_cases" not in row or eval_val is None:
             row["eval_cases"] = []
-        elif _is_non_bool_int(eval_val):
+        elif _is_nonnegative_int(eval_val):
             row.setdefault("eval_cases_count", eval_val)
             row["eval_cases"] = []
         normalized_rows.append(row)

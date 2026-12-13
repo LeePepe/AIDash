@@ -608,3 +608,19 @@ def test_build_snapshot_rejects_malformed_skill_details_and_bool_references():
     assert bool_payload["coverage_status"] == "error"
     assert any("skill_details[0].references must be a list" in err for err in bool_payload.get("errors", []))
 
+    neg_refs = {
+        **base_report,
+        "skill_details": [
+            {
+                "skill": "team-lead",
+                "scope": "user",
+                "references": -1,
+                "scripts": [],
+                "eval_cases": [],
+            }
+        ],
+    }
+    neg_payload = skills_roi_snapshot.build_snapshot(neg_refs, [])
+    assert neg_payload["coverage_status"] == "error"
+    assert any("skill_details[0].references must be a list" in err for err in neg_payload.get("errors", []))
+
