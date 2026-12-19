@@ -77,11 +77,11 @@ def test_kimi_is_toolless_advisory_and_claude_is_paused() -> None:
     untrusted_end = kimi_source.index("===== END UNTRUSTED PR DIFF")
     assert untrusted_begin < changed_paths < untrusted_end
     assert not re.search(r"(^|\s)(--yolo|--auto)(\s|$)", kimi_source)
-    assert "pull_request_target:" in kimi_workflow
+    assert "pull_request:" in kimi_workflow
     assert "branches: [main]" in kimi_workflow
     assert "ref: ${{ github.event.pull_request.base.sha }}" in kimi_workflow
     assert "ref: ${{ github.event.pull_request.head.sha }}" not in kimi_workflow
-    assert "pull_request_target:" in codex_target_workflow
+    assert "pull_request:" in codex_target_workflow
     assert "codex-review-target:" in codex_target_workflow
     assert "branches: [main]" in codex_target_workflow
     assert "ref: ${{ github.event.pull_request.base.sha }}" in codex_target_workflow
